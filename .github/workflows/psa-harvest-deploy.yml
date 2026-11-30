@@ -7,6 +7,11 @@ on:
 
 permissions:
   contents: read
+  deployments: read
+
+concurrency:
+  group: psa-harvest-deploy-production
+  cancel-in-progress: false
 
 jobs:
   repair-harvester:
@@ -27,6 +32,8 @@ jobs:
       HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
     steps:
       - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        with:
+          version: 0.5.19
 
       - name: Signal deploy repair start
         run: |
@@ -56,15 +63,63 @@ jobs:
           echo "validated harvester deployment $DEPLOYMENT_ID at $DEPLOYMENT_SHA"
 
       - name: Repair schedule and start one harvester run
+        id: repair
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           PSA_STATUS_URL: ${{ secrets.PSA_STATUS_URL }}
           PSA_API_TOKEN: ${{ secrets.PSA_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
           if [ -z "${FLY_API_TOKEN:-}" ] || [ -z "${PSA_STATUS_URL:-}" ] || [ -z "${PSA_API_TOKEN:-}" ]; then
             echo "::error::FLY_API_TOKEN, PSA_STATUS_URL and PSA_API_TOKEN are required"
+            exit 1
+          fi
+
+          latest_status=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$DEPLOYMENT_ID/statuses" --jq '.[0].id // empty')
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha // empty')
+          if [ "$latest_status" != "$STATUS_ID" ] || [ "$main_sha" != "$DEPLOYMENT_SHA" ]; then
+            echo "::error::deployment became stale before Fly mutation"
+            exit 1
+          fi
+
+          machines=$(flyctl machines list -a "$FLY_APP" --json)
+          if [ "$(jq 'length' <<<"$machines")" -ne 1 ]; then
+            echo "::error::expected exactly one $FLY_APP machine"
+            exit 1
+          fi
+          machine_id=$(jq -r '.[0].id' <<<"$machines")
+          echo "machine_id=$machine_id" >> "$GITHUB_OUTPUT"
+          marker=$(jq -r '.[0].config.metadata.slabledger_psa_deploy_status // empty' <<<"$machines")
+          if [ "$marker" = "$STATUS_ID" ]; then
+            echo "handled=true" >> "$GITHUB_OUTPUT"
+            echo "deployment status $STATUS_ID was already repaired"
+            exit 0
+          fi
+          echo "handled=false" >> "$GITHUB_OUTPUT"
+
+          flyctl machine update "$machine_id" \
+            --schedule hourly \
+            --restart no \
+            --skip-start \
+            --yes \
+            -a "$FLY_APP"
+
+          repaired=$(flyctl machines list -a "$FLY_APP" --json)
+          if [ "$(jq 'length' <<<"$repaired")" -ne 1 ] || [ "$(jq -r '.[0].id' <<<"$repaired")" != "$machine_id" ]; then
+            echo "::error::machine identity changed during repair"
+            exit 1
+          fi
+          if [ "$(jq -r '.[0].config.schedule // empty' <<<"$repaired")" != "hourly" ] || \
+             [ "$(jq -r '.[0].config.restart.policy // empty' <<<"$repaired")" != "no" ]; then
+            echo "::error::machine schedule/restart policy was not repaired"
+            exit 1
+          fi
+          latest_status=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$DEPLOYMENT_ID/statuses" --jq '.[0].id // empty')
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha // empty')
+          if [ "$latest_status" != "$STATUS_ID" ] || [ "$main_sha" != "$DEPLOYMENT_SHA" ]; then
+            echo "::error::deployment became stale before Fly start; refusing launch"
             exit 1
           fi
 
@@ -77,25 +132,7 @@ jobs:
           fi
           echo "$before" > "$RUNNER_TEMP/harvest-before.txt"
           echo "$before_epoch" > "$RUNNER_TEMP/harvest-before-epoch.txt"
-
-          machines=$(flyctl machines list -a "$FLY_APP" --json)
-          if [ "$(jq 'length' <<<"$machines")" -ne 1 ]; then
-            echo "::error::expected exactly one $FLY_APP machine"
-            exit 1
-          fi
-          machine_id=$(jq -r '.[0].id' <<<"$machines")
-
-          flyctl machine update "$machine_id" --schedule hourly --restart no -a "$FLY_APP"
-
-          repaired=$(flyctl machines list -a "$FLY_APP" --json)
-          if [ "$(jq -r '.[0].config.schedule // empty' <<<"$repaired")" != "hourly" ]; then
-            echo "::error::machine schedule was not repaired to hourly"
-            exit 1
-          fi
-          if [ "$(jq -r '.[0].config.restart.policy // empty' <<<"$repaired")" != "no" ]; then
-            echo "::error::machine restart policy is not 'never'"
-            exit 1
-          fi
+          date -u +%s > "$RUNNER_TEMP/harvest-start-epoch.txt"
 
           if ! flyctl machine start "$machine_id" -a "$FLY_APP"; then
             state=$(flyctl machines list -a "$FLY_APP" --json | jq -r --arg id "$machine_id" '.[] | select(.id == $id) | .state')
@@ -105,7 +142,8 @@ jobs:
             esac
           fi
 
-      - name: Verify post-deploy harvest advanced
+      - name: Verify a recent harvest advanced
+        if: ${{ steps.repair.outputs.handled != 'true' }}
         env:
           PSA_STATUS_URL: ${{ secrets.PSA_STATUS_URL }}
           PSA_API_TOKEN: ${{ secrets.PSA_API_TOKEN }}
@@ -113,6 +151,7 @@ jobs:
           set -euo pipefail
           before=$(cat "$RUNNER_TEMP/harvest-before.txt")
           before_epoch=$(cat "$RUNNER_TEMP/harvest-before-epoch.txt")
+          start_epoch=$(cat "$RUNNER_TEMP/harvest-start-epoch.txt")
 
           for attempt in $(seq 1 20); do
             echo "waiting for harvester snapshot ($attempt/20)"
@@ -122,8 +161,10 @@ jobs:
               jq -r '.snapshotFetchedAt // empty')
             if [ -n "$fetched" ] && fetched_epoch=$(date -u -d "$fetched" +%s 2>/dev/null); then
               age=$(( $(date -u +%s) - fetched_epoch ))
-              if [ "$fetched_epoch" -gt "$before_epoch" ] && [ "$age" -ge 0 ] && [ "$age" -le 300 ]; then
-                echo "snapshotFetchedAt advanced: $before -> $fetched"
+              if [ "$fetched_epoch" -gt "$before_epoch" ] && \
+                 [ "$fetched_epoch" -ge "$start_epoch" ] && \
+                 [ "$age" -ge 0 ] && [ "$age" -le 300 ]; then
+                echo "snapshotFetchedAt advanced near the repaired start: $before -> $fetched"
                 exit 0
               fi
             fi
@@ -131,6 +172,30 @@ jobs:
 
           echo "::error::harvester did not produce a new snapshot within five minutes"
           exit 1
+
+      - name: Record completed deploy repair
+        if: ${{ steps.repair.outputs.handled != 'true' }}
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          MACHINE_ID: ${{ steps.repair.outputs.machine_id }}
+        run: |
+          set -euo pipefail
+          flyctl machine wait "$MACHINE_ID" --state stopped --wait-timeout 5m -a "$FLY_APP"
+          flyctl machine update "$MACHINE_ID" \
+            --metadata "slabledger_psa_deploy_status=$STATUS_ID" \
+            --metadata "slabledger_psa_deploy_sha=$DEPLOYMENT_SHA" \
+            --skip-start \
+            --yes \
+            -a "$FLY_APP"
+          marked=$(flyctl machines list -a "$FLY_APP" --json)
+          if [ "$(jq 'length' <<<"$marked")" -ne 1 ] || \
+             [ "$(jq -r '.[0].id' <<<"$marked")" != "$MACHINE_ID" ] || \
+             [ "$(jq -r '.[0].config.schedule // empty' <<<"$marked")" != "hourly" ] || \
+             [ "$(jq -r '.[0].config.restart.policy // empty' <<<"$marked")" != "no" ] || \
+             [ "$(jq -r '.[0].config.metadata.slabledger_psa_deploy_status // empty' <<<"$marked")" != "$STATUS_ID" ]; then
+            echo "::error::completed deployment state was not preserved"
+            exit 1
+          fi
 
       - name: Report deploy repair result
         if: ${{ always() }}

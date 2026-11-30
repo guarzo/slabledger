@@ -20,6 +20,7 @@ func TestHarvestTrigger(t *testing.T) {
 		name         string
 		machines     string
 		startStatus  int
+		startBody    string
 		raceMachines []string
 		wantErr      bool
 		wantList     int32
@@ -32,9 +33,11 @@ func TestHarvestTrigger(t *testing.T) {
 		{name: "multiple machines are refused", machines: `[{"id":"m1","state":"stopped"},{"id":"m2","state":"stopped"}]`, wantErr: true, wantList: 1},
 		{name: "list failure is returned", machines: `FlyV1 secret-value`, startStatus: http.StatusInternalServerError, wantErr: true, wantList: 1},
 		{name: "start failure is returned", machines: `[{"id":"m1","state":"stopped"}]`, startStatus: http.StatusBadGateway, wantErr: true, wantList: 1, wantStart: 1},
+		{name: "2xx start payload error is returned", machines: `[{"id":"m1","state":"stopped"}]`, startStatus: http.StatusOK, startBody: `{"status":"error","message":"secret"}`, wantErr: true, wantList: 1, wantStart: 1},
 		{name: "409 race becomes started", machines: `[{"id":"m1","state":"stopped"}]`, startStatus: http.StatusConflict, raceMachines: []string{`[{"id":"m1","state":"started"}]`}, wantList: 2, wantStart: 1},
 		{name: "409 race becomes starting", machines: `[{"id":"m1","state":"stopped"}]`, startStatus: http.StatusConflict, raceMachines: []string{`[{"id":"m1","state":"starting"}]`}, wantList: 2, wantStart: 1},
 		{name: "409 race remains stopped", machines: `[{"id":"m1","state":"stopped"}]`, startStatus: http.StatusConflict, raceMachines: []string{`[{"id":"m1","state":"stopped"}]`}, wantErr: true, wantList: 2, wantStart: 1},
+		{name: "409 race does not trust another machine", machines: `[{"id":"m1","state":"stopped"}]`, startStatus: http.StatusConflict, raceMachines: []string{`[{"id":"m2","state":"started"}]`}, wantErr: true, wantList: 2, wantStart: 1},
 	}
 
 	for _, tt := range tests {
@@ -60,7 +63,14 @@ func TestHarvestTrigger(t *testing.T) {
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/slabledger-psa-harvest/machines/m1/start":
 					starts.Add(1)
 					w.WriteHeader(tt.startStatus)
-					_, _ = w.Write([]byte(`{"error":"FlyV1 secret-value refused"}`))
+					body := tt.startBody
+					if body == "" && tt.startStatus == http.StatusOK {
+						body = `{"previous_state":"stopped"}`
+					}
+					if body == "" {
+						body = `{"error":"FlyV1 secret-value refused"}`
+					}
+					_, _ = w.Write([]byte(body))
 				default:
 					http.NotFound(w, r)
 				}
@@ -201,6 +211,7 @@ func TestHarvestTriggerCooldownMeasuredAfterAttempt(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		now = now.Add(6 * time.Minute)
 		_, _ = w.Write([]byte(`[{"id":"m1","state":"started"}]`))
 	}))
 	defer server.Close()

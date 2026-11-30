@@ -18,7 +18,6 @@ const (
 	defaultMachinesURL = "https://api.machines.dev"
 	triggerTimeout     = 10 * time.Second
 	triggerCooldown    = 5 * time.Minute
-	maxErrorBody       = 512
 )
 
 // HarvestTrigger starts the single machine belonging to a PSA harvester app.
@@ -119,7 +118,7 @@ func (t *HarvestTrigger) Trigger(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("fly harvester trigger: inspect start race: %w", err)
 	}
-	if len(machines) == 1 && machineRunning(machines[0].State) {
+	if len(machines) == 1 && machines[0].ID == machine.ID && machineRunning(machines[0].State) {
 		return nil
 	}
 	return fmt.Errorf("fly harvester trigger: start conflicted and machine did not reach a running state")
@@ -164,6 +163,17 @@ func (t *HarvestTrigger) startMachine(ctx context.Context, id string) (int, erro
 	if err := t.responseError(resp); err != nil {
 		return 0, err
 	}
+	var result struct {
+		Status  string `json:"status"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil && err != io.EOF {
+		return 0, fmt.Errorf("fly harvester trigger: decode start response: %w", err)
+	}
+	if result.Status == "error" || result.Error != "" {
+		return 0, fmt.Errorf("fly harvester trigger: start returned an error status")
+	}
 	return resp.StatusCode, nil
 }
 
@@ -185,13 +195,5 @@ func (t *HarvestTrigger) responseError(resp *http.Response) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
-	bodyText := strings.TrimSpace(string(body))
-	if t.token != "" {
-		bodyText = strings.ReplaceAll(bodyText, t.token, "[redacted]")
-	}
-	if len(bodyText) > maxErrorBody {
-		bodyText = bodyText[:maxErrorBody] + "…"
-	}
-	return fmt.Errorf("fly harvester trigger: HTTP %d: %s", resp.StatusCode, bodyText)
+	return fmt.Errorf("fly harvester trigger: HTTP %d", resp.StatusCode)
 }
