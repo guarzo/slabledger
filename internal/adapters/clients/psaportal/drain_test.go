@@ -278,6 +278,66 @@ func TestTransientPushError(t *testing.T) {
 	}
 }
 
+func TestDrainPushQueue_NoDataEditStopsBeforeLaterRows(t *testing.T) {
+	edit, err := os.ReadFile("testdata/psa-campaign-edit-raw.json")
+	if err != nil {
+		t.Fatalf("fixture missing: %v", err)
+	}
+	firstID := "660a980d-bf1c-4988-9958-1eb2d1853c66"
+	secondID := "11111111-2222-3333-4444-555555555555"
+	ff := &fakeFetcher{routes: map[string]string{
+		firstID + "/edit/__data.json":        `{"type":"redirect","location":"/signin","nodes":[{"type":"skip"}]}`,
+		secondID + "/edit/__data.json":       string(edit),
+		"/_app/remote/abc123/updateCampaign": `{"type":"result","result":"[{}]"}`,
+		"/campaigns":                         `<html><script src="/_app/immutable/entry/app.HASH123.js"></script></html>`,
+		"immutable/entry/app.HASH123.js":     `const __vite__mapDeps=(d=["../chunks/REMOTE.js"]);`,
+		"immutable/chunks/REMOTE.js":         `x=_t("abc123/createCampaign"),y=_t("abc123/updateCampaign")`,
+	}}
+	c := New(ff, Config{})
+
+	signer := testSigner(t)
+	row := func(id, campaignID string) psacampaign.PushRow {
+		return signRow(t, psacampaign.PushRow{
+			ID: id, PSACampaignID: campaignID, Status: psacampaign.PushApproved,
+			Diff: psacampaign.ProposedDiff{Changes: []psacampaign.FieldChange{{
+				Field: "bidPercentage", Old: "70", New: "80",
+			}}},
+		}, signer)
+	}
+	rows := []psacampaign.PushRow{row("row-1", firstID), row("row-2", secondID)}
+	var claimed, marked []string
+	statuses := make(map[string]psacampaign.PushStatus)
+	q := &mocks.PushQueueStoreMock{
+		ListByStatusFn: func(context.Context, psacampaign.PushStatus) ([]psacampaign.PushRow, error) {
+			return rows, nil
+		},
+		ClaimFn: func(_ context.Context, id string) (bool, error) {
+			claimed = append(claimed, id)
+			return true, nil
+		},
+		MarkResultFn: func(_ context.Context, id string, status psacampaign.PushStatus, _, _ string) error {
+			marked = append(marked, id)
+			statuses[id] = status
+			return nil
+		},
+	}
+
+	pushed, failed := DrainPushQueue(context.Background(), c, q, nil, signer, observability.NewNoopLogger())
+
+	if pushed != 0 || failed != 1 {
+		t.Fatalf("pushed/failed = %d/%d, want 0/1", pushed, failed)
+	}
+	if fmt.Sprint(claimed) != "[row-1]" {
+		t.Fatalf("claimed rows = %v, want only row-1", claimed)
+	}
+	if fmt.Sprint(marked) != "[row-1]" {
+		t.Fatalf("marked rows = %v, want only row-1", marked)
+	}
+	if statuses["row-1"] != psacampaign.PushApproved {
+		t.Fatalf("row-1 status = %s, want requeued approved", statuses["row-1"])
+	}
+}
+
 func TestDrainPushQueue_UpdateTransient403RequeuesApproved(t *testing.T) {
 	edit, err := os.ReadFile("testdata/psa-campaign-edit-raw.json")
 	if err != nil {

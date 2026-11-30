@@ -12,9 +12,12 @@ import (
 // paginating the list endpoint and enriching each item with its edit-form
 // subject/publisher/spec-list filters. It also returns the curated spec-list
 // catalog embedded in the edit-form responses — the harvester persists it via
-// psacampaign.CatalogStore without a second portal round trip.
-func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampaign, []psacampaign.SpecListRef, error) {
+// psacampaign.CatalogStore without a second portal round trip. The boolean is
+// true only when every listed campaign was decoded through its edit form; the
+// caller may retain partial data but must not authorize portal writes on false.
+func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampaign, []psacampaign.SpecListRef, bool, error) {
 	var out []psacampaign.PortalCampaign
+	complete := true
 	// Accumulated across every edit-form fetch rather than taken from the last
 	// one: each response carries the catalog as the portal rendered it for that
 	// campaign, and a truncated or partial response would otherwise silently
@@ -23,23 +26,27 @@ func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampai
 	catalogByID := make(map[string]psacampaign.SpecListRef)
 	var catalogOrder []string
 	page := 1
+	fetchedItems := 0
 	for {
 		root, err := c.getRefPacked(ctx, fmt.Sprintf("%s%s&page=%d", c.baseURL(), campaignsListPath, page))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		items, pageSize, totalCount, err := campaignItems(root)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
+		fetchedItems += len(items)
 		for _, it := range items {
 			pc, err := mapListItem(it)
 			if err != nil {
+				complete = false
 				c.logger.Warn(ctx, "psaportal: skipping malformed campaign", observability.Err(err))
 				continue
 			}
 			fd, specLists, err := c.fetchCampaignFormData(ctx, pc.CampaignRequestID)
 			if err != nil {
+				complete = false
 				// TargetingComplete stays false: pc carries zero targeting,
 				// and the baseline pull must refuse to write it into the
 				// campaign row rather than overwrite real targeting with an
@@ -63,7 +70,7 @@ func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampai
 			}
 			out = append(out, pc)
 		}
-		if len(items) == 0 || len(items) < pageSize || len(out) >= totalCount {
+		if len(items) == 0 || len(items) < pageSize || fetchedItems >= totalCount {
 			break
 		}
 		page++
@@ -76,7 +83,7 @@ func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampai
 	for _, id := range catalogOrder {
 		catalog = append(catalog, catalogByID[id])
 	}
-	return out, catalog, nil
+	return out, catalog, complete && len(out) > 0, nil
 }
 
 // fetchCampaignNames paginates the campaign list endpoint and returns each

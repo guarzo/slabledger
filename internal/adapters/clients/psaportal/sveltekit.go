@@ -2,6 +2,7 @@ package psaportal
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 )
@@ -15,6 +16,10 @@ type envelope struct {
 	} `json:"nodes"`
 }
 
+// ErrNoDataEnvelope means a 200 SvelteKit response did not contain a data node.
+// It is a pre-write session failure: the next drain must re-establish readiness.
+var ErrNoDataEnvelope = errors.New("psaportal: no data node in envelope")
+
 // missingDataError reports envelope metadata, never node contents or page bodies.
 func (env envelope) missingDataError() error {
 	types := make([]string, 0, min(len(env.Nodes), 8))
@@ -24,7 +29,7 @@ func (env envelope) missingDataError() error {
 	if len(env.Nodes) > 8 {
 		types = append(types, "…")
 	}
-	return fmt.Errorf("psaportal: no data node in envelope (type=%q, nodes=%q, redirect=%q)",
+	return fmt.Errorf("%w (type=%q, nodes=%q, redirect=%q)", ErrNoDataEnvelope,
 		truncateRunes(env.Type, 64), types, safeRedirectTarget(env.Location))
 }
 

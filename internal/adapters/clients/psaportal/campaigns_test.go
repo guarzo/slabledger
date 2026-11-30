@@ -25,9 +25,12 @@ func TestFetchCampaigns_ParsesListAndEdit(t *testing.T) {
 	}}
 
 	c := New(ff, Config{})
-	got, _, err := c.FetchCampaigns(context.Background())
+	got, _, complete, err := c.FetchCampaigns(context.Background())
 	if err != nil {
 		t.Fatalf("FetchCampaigns: %v", err)
+	}
+	if !complete {
+		t.Fatal("FetchCampaigns reported incomplete for fully decoded fixture")
 	}
 	if len(got) == 0 {
 		t.Fatal("expected >=1 campaign")
@@ -136,9 +139,12 @@ func TestFetchCampaigns_MultiPage(t *testing.T) {
 	pageFetcher := &multiPageFetcher{page1: page1, page2: page2, editEnv: editEnv, calls: &listCalls}
 
 	c := New(pageFetcher, Config{})
-	got, _, err := c.FetchCampaigns(context.Background())
+	got, _, complete, err := c.FetchCampaigns(context.Background())
 	if err != nil {
 		t.Fatalf("FetchCampaigns: %v", err)
+	}
+	if !complete {
+		t.Fatal("FetchCampaigns reported incomplete after two valid pages")
 	}
 	if len(got) != 2 {
 		t.Fatalf("expected 2 campaigns across both pages, got %d: %+v", len(got), got)
@@ -178,7 +184,7 @@ func TestFetchCampaigns_InvalidPageSize(t *testing.T) {
 	}}
 
 	c := New(ff, Config{})
-	_, _, err := c.FetchCampaigns(context.Background())
+	_, _, _, err := c.FetchCampaigns(context.Background())
 	if err == nil {
 		t.Fatal("expected error for invalid pageSize, got nil")
 	}
@@ -243,9 +249,12 @@ func TestFetchCampaigns_EditFetchFailure_TargetingIncomplete(t *testing.T) {
 	}
 
 	c := New(ff, Config{})
-	got, catalog, err := c.FetchCampaigns(context.Background())
+	got, catalog, complete, err := c.FetchCampaigns(context.Background())
 	if err != nil {
 		t.Fatalf("FetchCampaigns: %v", err)
+	}
+	if complete {
+		t.Fatal("FetchCampaigns reported complete after edit-form failure")
 	}
 	if len(got) != 1 {
 		t.Fatalf("expected 1 campaign despite edit-form failure, got %d", len(got))
@@ -258,6 +267,22 @@ func TestFetchCampaigns_EditFetchFailure_TargetingIncomplete(t *testing.T) {
 	}
 	if catalog != nil {
 		t.Errorf("catalog = %+v, want nil when no edit-form fetch succeeded", catalog)
+	}
+}
+
+func TestFetchCampaigns_MalformedOnlyPageIsIncompleteAndTerminates(t *testing.T) {
+	page := buildListEnvelope(t, []any{float64(42)}, 1, 1)
+	c := New(&fakeFetcher{routes: map[string]string{campaignsListPath: string(page)}}, Config{})
+
+	got, catalog, complete, err := c.FetchCampaigns(context.Background())
+	if err != nil {
+		t.Fatalf("FetchCampaigns: %v", err)
+	}
+	if complete {
+		t.Fatal("FetchCampaigns reported complete for a malformed-only page")
+	}
+	if len(got) != 0 || catalog != nil {
+		t.Fatalf("malformed-only result = campaigns %v, catalog %v; want both empty", got, catalog)
 	}
 }
 
@@ -314,7 +339,7 @@ func TestFetchCampaigns_MergesSpecListCatalog(t *testing.T) {
 	}}
 
 	c := New(ff, Config{})
-	_, catalog, err := c.FetchCampaigns(context.Background())
+	_, catalog, _, err := c.FetchCampaigns(context.Background())
 	if err != nil {
 		t.Fatalf("FetchCampaigns: %v", err)
 	}
@@ -372,7 +397,7 @@ func TestFetchCampaigns_AppliesSpecListTargeting(t *testing.T) {
 	}}
 
 	c := New(ff, Config{})
-	got, catalog, err := c.FetchCampaigns(context.Background())
+	got, catalog, _, err := c.FetchCampaigns(context.Background())
 	if err != nil {
 		t.Fatalf("FetchCampaigns: %v", err)
 	}

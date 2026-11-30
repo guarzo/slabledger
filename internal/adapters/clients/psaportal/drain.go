@@ -55,6 +55,8 @@ func portalCampaignIDByName(ctx context.Context, c *Client, name string) (string
 //     Observed 2026-07-18: one run's every GET drew an instant 403 while runs
 //     minutes later were clean. App-level rejections (400/422/500/…) stay
 //     terminal.
+//   - A 200 SvelteKit response without a data node, which proves the
+//     pre-write campaign read did not establish authenticated portal state.
 //   - Chromium network signatures on a browser fetch (surfaced as
 //     "browser fetch error: …", session.go): a dropped residential-proxy tunnel
 //     or reset connection. Observed 2026-07-31: an approved Vintage Core push
@@ -63,6 +65,9 @@ func portalCampaignIDByName(ctx context.Context, c *Client, name string) (string
 //     connection/proxy signatures qualify — the generic net::ERR_FAILED is
 //     ambiguous and stays terminal.
 func transientPushError(err error) bool {
+	if errors.Is(err, ErrNoDataEnvelope) {
+		return true
+	}
 	// Staleness and unrenderable-field refusals are terminal by construction:
 	// retrying re-reads the same live record and refuses again, and the error
 	// text quotes operator-controlled values (campaign and subject names) that
@@ -175,6 +180,10 @@ func DrainPushQueue(ctx context.Context, c *Client, q psacampaign.PushQueueStore
 				observability.String("outcome", string(outcome)),
 				observability.Err(err))
 			failed++
+			if errors.Is(err, ErrNoDataEnvelope) {
+				logger.Error(ctx, "psaportal: stopping drain after campaign edit session failure")
+				break
+			}
 			continue
 		}
 
