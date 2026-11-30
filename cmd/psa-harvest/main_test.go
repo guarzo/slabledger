@@ -1,12 +1,36 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/psaportal"
+	"github.com/guarzo/slabledger/internal/domain/observability"
+	"github.com/guarzo/slabledger/internal/domain/psacampaign"
+	"github.com/guarzo/slabledger/internal/testutil/mocks"
 )
+
+func TestDrainPushQueueIfCampaignsReady_IncompleteLeavesQueueUntouched(t *testing.T) {
+	listCalled := false
+	q := &mocks.PushQueueStoreMock{
+		ListByStatusFn: func(context.Context, psacampaign.PushStatus) ([]psacampaign.PushRow, error) {
+			listCalled = true
+			return nil, nil
+		},
+	}
+
+	pushed, failed := drainPushQueueIfCampaignsReady(
+		context.Background(), nil, q, nil, nil, observability.NewNoopLogger(), false)
+
+	if pushed != 0 || failed != 0 {
+		t.Fatalf("pushed/failed = %d/%d, want 0/0", pushed, failed)
+	}
+	if listCalled {
+		t.Fatal("incomplete campaign reads must skip the push queue before listing approved rows")
+	}
+}
 
 func TestDecideReconcileGate(t *testing.T) {
 	tests := []struct {

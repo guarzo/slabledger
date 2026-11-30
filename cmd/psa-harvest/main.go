@@ -153,11 +153,12 @@ func run(baseline bool, args []string) error {
 		campaignStore := postgres.NewCampaignStore(db.DB, logger)
 
 		campaignsFresh := false
-		campaigns, specLists, err := portal.FetchCampaigns(ctx)
+		campaigns, specLists, campaignReadsComplete, err := portal.FetchCampaigns(ctx)
 		switch {
 		case err != nil:
-			// Normal runs tolerate this: the drain below still has value, and
-			// the next hourly run retries. Baseline runs must not — a failed
+			// Normal runs tolerate this for the analytics work, but the
+			// completeness gate below refuses the push queue. The next hourly
+			// run retries. Baseline runs must not continue — a failed
 			// fetch means `campaigns` is nil, and continuing would hand
 			// runBaselinePull an empty fleet it would report as a clean sweep.
 			if baseline {
@@ -237,12 +238,31 @@ func run(baseline bool, args []string) error {
 			return nil
 		}
 
-		pushed, failed := psaportal.DrainPushQueue(ctx, portal, queue, linker, pushSigner, logger)
+		pushed, failed := drainPushQueueIfCampaignsReady(
+			ctx, portal, queue, linker, pushSigner, logger, campaignReadsComplete)
 		logger.Info(ctx, "psa-harvest: push queue drained",
 			observability.Int("pushed", pushed), observability.Int("failed", failed))
 	}
 
 	return nil
+}
+
+// drainPushQueueIfCampaignsReady refuses every approved row until the portal
+// list and all edit-form reads used for this run have decoded completely.
+func drainPushQueueIfCampaignsReady(
+	ctx context.Context,
+	portal *psaportal.Client,
+	queue psacampaign.PushQueueStore,
+	linker psacampaign.CampaignLinker,
+	signer psacampaign.ApprovalSigner,
+	logger observability.Logger,
+	campaignReadsComplete bool,
+) (pushed, failed int) {
+	if !campaignReadsComplete {
+		logger.Error(ctx, "psa-harvest: campaign reads incomplete; refusing to drain push queue")
+		return 0, 0
+	}
+	return psaportal.DrainPushQueue(ctx, portal, queue, linker, signer, logger)
 }
 
 // reconcileGate is the pure freshness decision for whether PSA attribution
