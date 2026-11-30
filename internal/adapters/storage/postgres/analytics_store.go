@@ -28,6 +28,7 @@ func (as *AnalyticsStore) GetCampaignPNL(ctx context.Context, campaignID string)
 			COALESCE(SUM(p.buy_cost_cents + p.psa_sourcing_fee_cents), 0),
 			COALESCE(SUM(CASE WHEN s.id IS NOT NULL THEN s.sale_price_cents ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN s.id IS NOT NULL THEN s.sale_fee_cents ELSE 0 END), 0),
+			COALESCE(SUM(s.shipping_cost_cents), 0),
 			COALESCE(SUM(CASE WHEN s.id IS NOT NULL THEN s.net_profit_cents ELSE 0 END), 0),
 			COALESCE(AVG(CASE WHEN s.id IS NOT NULL THEN s.days_to_sell END), 0),
 			COUNT(p.id),
@@ -38,7 +39,7 @@ func (as *AnalyticsStore) GetCampaignPNL(ctx context.Context, campaignID string)
 	`
 	pnl := &inventory.CampaignPNL{CampaignID: campaignID}
 	err := as.db.QueryRowContext(ctx, query, campaignID).Scan(
-		&pnl.TotalSpendCents, &pnl.TotalRevenueCents, &pnl.TotalFeesCents,
+		&pnl.TotalSpendCents, &pnl.TotalRevenueCents, &pnl.TotalFeesCents, &pnl.TotalShippingCents,
 		&pnl.NetProfitCents, &pnl.AvgDaysToSell, &pnl.TotalPurchases, &pnl.TotalSold,
 	)
 	if err != nil {
@@ -54,13 +55,21 @@ func (as *AnalyticsStore) GetCampaignPNL(ctx context.Context, campaignID string)
 	return pnl, nil
 }
 
-func (as *AnalyticsStore) GetPNLByChannel(ctx context.Context, campaignID string) ([]inventory.ChannelPNL, error) {
-	query := `
-		SELECT s.sale_channel, COUNT(*) AS sale_count,
+const channelPNLSelect = `SELECT s.sale_channel, COUNT(*) AS sale_count,
 			SUM(s.sale_price_cents) AS revenue,
 			SUM(s.sale_fee_cents) AS fees,
+			SUM(s.shipping_cost_cents) AS shipping,
 			SUM(s.net_profit_cents) AS net_profit,
-			AVG(s.days_to_sell) AS avg_days
+			AVG(s.days_to_sell) AS avg_days`
+
+func scanChannelPNL(rs *sql.Rows) (inventory.ChannelPNL, error) {
+	var ch inventory.ChannelPNL
+	err := rs.Scan(&ch.Channel, &ch.SaleCount, &ch.RevenueCents, &ch.FeesCents, &ch.ShippingCents, &ch.NetProfitCents, &ch.AvgDaysToSell)
+	return ch, err
+}
+
+func (as *AnalyticsStore) GetPNLByChannel(ctx context.Context, campaignID string) ([]inventory.ChannelPNL, error) {
+	query := channelPNLSelect + `
 		FROM campaign_sales s
 		INNER JOIN campaign_purchases p ON p.id = s.purchase_id
 		WHERE p.campaign_id = $1
@@ -71,11 +80,7 @@ func (as *AnalyticsStore) GetPNLByChannel(ctx context.Context, campaignID string
 	if err != nil {
 		return nil, err
 	}
-	return scanRows(ctx, rows, func(rs *sql.Rows) (inventory.ChannelPNL, error) {
-		var ch inventory.ChannelPNL
-		err := rs.Scan(&ch.Channel, &ch.SaleCount, &ch.RevenueCents, &ch.FeesCents, &ch.NetProfitCents, &ch.AvgDaysToSell)
-		return ch, err
-	})
+	return scanRows(ctx, rows, scanChannelPNL)
 }
 
 func (as *AnalyticsStore) GetDailySpend(ctx context.Context, campaignID string, days int) ([]inventory.DailySpend, error) {
@@ -302,12 +307,7 @@ func (as *AnalyticsStore) GetDailyCapitalTimeSeries(ctx context.Context) ([]inve
 func (as *AnalyticsStore) GetGlobalPNLByChannel(ctx context.Context) ([]inventory.ChannelPNL, error) {
 	// External (Shopify-imported) campaign sales have no real cost basis,
 	// so their net_profit is meaningless. Exclude them from the global PNL.
-	query := `
-		SELECT s.sale_channel, COUNT(*) AS sale_count,
-			SUM(s.sale_price_cents) AS revenue,
-			SUM(s.sale_fee_cents) AS fees,
-			SUM(s.net_profit_cents) AS net_profit,
-			AVG(s.days_to_sell) AS avg_days
+	query := channelPNLSelect + `
 		FROM campaign_sales s
 		` + excludedPurchasesJoin + `
 		GROUP BY s.sale_channel
@@ -317,9 +317,5 @@ func (as *AnalyticsStore) GetGlobalPNLByChannel(ctx context.Context) ([]inventor
 	if err != nil {
 		return nil, err
 	}
-	return scanRows(ctx, rows, func(rs *sql.Rows) (inventory.ChannelPNL, error) {
-		var ch inventory.ChannelPNL
-		err := rs.Scan(&ch.Channel, &ch.SaleCount, &ch.RevenueCents, &ch.FeesCents, &ch.NetProfitCents, &ch.AvgDaysToSell)
-		return ch, err
-	})
+	return scanRows(ctx, rows, scanChannelPNL)
 }

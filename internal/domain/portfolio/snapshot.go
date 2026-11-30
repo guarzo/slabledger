@@ -27,6 +27,7 @@ func computePNLByCampaign(data []inventory.PurchaseWithSale) map[string]inventor
 		totalSpend     int
 		totalRevenue   int
 		totalFees      int
+		totalShipping  int
 		netProfit      int
 		totalDays      int
 		totalSold      int
@@ -45,6 +46,7 @@ func computePNLByCampaign(data []inventory.PurchaseWithSale) map[string]inventor
 		if d.Sale != nil {
 			b.totalRevenue += d.Sale.SalePriceCents
 			b.totalFees += d.Sale.SaleFeeCents
+			b.totalShipping += d.Sale.ShippingCostCents
 			b.netProfit += d.Sale.NetProfitCents
 			b.totalDays += d.Sale.DaysToSell
 			b.totalSold++
@@ -53,14 +55,15 @@ func computePNLByCampaign(data []inventory.PurchaseWithSale) map[string]inventor
 	result := make(map[string]inventory.CampaignPNL, len(buckets))
 	for cid, b := range buckets {
 		pnl := inventory.CampaignPNL{
-			CampaignID:        cid,
-			TotalSpendCents:   b.totalSpend,
-			TotalRevenueCents: b.totalRevenue,
-			TotalFeesCents:    b.totalFees,
-			NetProfitCents:    b.netProfit,
-			TotalPurchases:    b.totalPurchases,
-			TotalSold:         b.totalSold,
-			TotalUnsold:       b.totalPurchases - b.totalSold,
+			CampaignID:         cid,
+			TotalSpendCents:    b.totalSpend,
+			TotalRevenueCents:  b.totalRevenue,
+			TotalFeesCents:     b.totalFees,
+			TotalShippingCents: b.totalShipping,
+			NetProfitCents:     b.netProfit,
+			TotalPurchases:     b.totalPurchases,
+			TotalSold:          b.totalSold,
+			TotalUnsold:        b.totalPurchases - b.totalSold,
 		}
 		if b.totalSold > 0 {
 			pnl.AvgDaysToSell = float64(b.totalDays) / float64(b.totalSold)
@@ -96,11 +99,7 @@ func ComputeHealthFromData(campaigns []inventory.Campaign, allData []inventory.P
 		}
 		pnl := pnlByCampaign[c.ID]
 
-		capitalAtRisk := 0
-		if pnl.TotalUnsold > 0 {
-			capitalAtRisk = pnl.TotalSpendCents - pnl.TotalRevenueCents + pnl.TotalFeesCents
-			capitalAtRisk = max(capitalAtRisk, 0)
-		}
+		recovered, capitalAtRisk := campaignRecovery(pnl)
 
 		status := "healthy"
 		reason := "Positive ROI and acceptable sell-through"
@@ -161,7 +160,7 @@ func ComputeHealthFromData(campaigns []inventory.Campaign, allData []inventory.P
 		}
 		health.Campaigns = append(health.Campaigns, ch)
 		health.TotalDeployed += pnl.TotalSpendCents
-		health.TotalRecovered += pnl.TotalRevenueCents - pnl.TotalFeesCents
+		health.TotalRecovered += recovered
 		health.TotalAtRisk += capitalAtRisk
 	}
 

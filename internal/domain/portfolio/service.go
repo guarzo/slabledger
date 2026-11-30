@@ -47,6 +47,14 @@ func NewService(
 
 // --- Portfolio Health ---
 
+func campaignRecovery(pnl inventory.CampaignPNL) (recovered, atRisk int) {
+	recovered = pnl.TotalRevenueCents - pnl.TotalFeesCents - pnl.TotalShippingCents
+	if pnl.TotalUnsold > 0 {
+		atRisk = max(0, pnl.TotalSpendCents-recovered)
+	}
+	return recovered, atRisk
+}
+
 func (s *service) GetPortfolioHealth(ctx context.Context) (*inventory.PortfolioHealth, error) {
 	// Load all non-archived campaigns. Paused (pending) campaigns still hold
 	// deployed capital and historical sales — filtering to active-only zeros
@@ -85,11 +93,7 @@ func (s *service) GetPortfolioHealth(ctx context.Context) (*inventory.PortfolioH
 			continue
 		}
 
-		capitalAtRisk := 0
-		if pnl.TotalUnsold > 0 {
-			capitalAtRisk = pnl.TotalSpendCents - pnl.TotalRevenueCents + pnl.TotalFeesCents
-			capitalAtRisk = max(capitalAtRisk, 0)
-		}
+		recovered, capitalAtRisk := campaignRecovery(*pnl)
 
 		status := "healthy"
 		reason := "Positive ROI and acceptable sell-through"
@@ -150,7 +154,7 @@ func (s *service) GetPortfolioHealth(ctx context.Context) (*inventory.PortfolioH
 		}
 		health.Campaigns = append(health.Campaigns, ch)
 		health.TotalDeployed += pnl.TotalSpendCents
-		health.TotalRecovered += pnl.TotalRevenueCents - pnl.TotalFeesCents
+		health.TotalRecovered += recovered
 		health.TotalAtRisk += capitalAtRisk
 	}
 
@@ -371,11 +375,11 @@ func computeWeekSummary(allData []inventory.PurchaseWithSale, weekStart, weekEnd
 		WeekEnd:   weekEnd,
 	}
 
-	channelProfits := make(map[inventory.SaleChannel]int)
-	channelRevenue := make(map[inventory.SaleChannel]int)
-	channelFees := make(map[inventory.SaleChannel]int)
-	channelCounts := make(map[inventory.SaleChannel]int)
-	channelDays := make(map[inventory.SaleChannel]float64)
+	type channelTotals struct {
+		pnl  inventory.ChannelPNL
+		days int
+	}
+	byChannel := make(map[inventory.SaleChannel]channelTotals)
 
 	var topSales []inventory.WeeklyPerformer
 
@@ -395,11 +399,14 @@ func computeWeekSummary(allData []inventory.PurchaseWithSale, weekStart, weekEnd
 				summary.SalesThisWeek++
 				summary.RevenueThisWeekCents += d.Sale.SalePriceCents
 				summary.ProfitThisWeekCents += d.Sale.NetProfitCents
-				channelProfits[d.Sale.SaleChannel] += d.Sale.NetProfitCents
-				channelRevenue[d.Sale.SaleChannel] += d.Sale.SalePriceCents
-				channelFees[d.Sale.SaleChannel] += d.Sale.SaleFeeCents
-				channelCounts[d.Sale.SaleChannel]++
-				channelDays[d.Sale.SaleChannel] += float64(d.Sale.DaysToSell)
+				bucket := byChannel[d.Sale.SaleChannel]
+				bucket.pnl.SaleCount++
+				bucket.pnl.NetProfitCents += d.Sale.NetProfitCents
+				bucket.pnl.RevenueCents += d.Sale.SalePriceCents
+				bucket.pnl.FeesCents += d.Sale.SaleFeeCents
+				bucket.pnl.ShippingCents += d.Sale.ShippingCostCents
+				bucket.days += d.Sale.DaysToSell
+				byChannel[d.Sale.SaleChannel] = bucket
 				topSales = append(topSales, inventory.WeeklyPerformer{
 					CardName:    d.Purchase.CardName,
 					CertNumber:  d.Purchase.CertNumber,
@@ -416,19 +423,10 @@ func computeWeekSummary(allData []inventory.PurchaseWithSale, weekStart, weekEnd
 		}
 	}
 
-	for ch, count := range channelCounts {
-		avgDays := 0.0
-		if count > 0 {
-			avgDays = channelDays[ch] / float64(count)
-		}
-		summary.ByChannel = append(summary.ByChannel, inventory.ChannelPNL{
-			Channel:        ch,
-			SaleCount:      count,
-			RevenueCents:   channelRevenue[ch],
-			FeesCents:      channelFees[ch],
-			NetProfitCents: channelProfits[ch],
-			AvgDaysToSell:  avgDays,
-		})
+	for channel, bucket := range byChannel {
+		bucket.pnl.Channel = channel
+		bucket.pnl.AvgDaysToSell = float64(bucket.days) / float64(bucket.pnl.SaleCount)
+		summary.ByChannel = append(summary.ByChannel, bucket.pnl)
 	}
 
 	sort.Slice(topSales, func(i, j int) bool {
