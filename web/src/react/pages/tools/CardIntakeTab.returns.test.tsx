@@ -26,7 +26,8 @@ function purchase(card = cards[1]): Purchase {
 function sale(p: Purchase, id = 'old-sale'): Sale {
   return {
     id, purchaseId: p.id, saleChannel: 'ebay', salePriceCents: 4000, saleFeeCents: 0,
-    saleDate: '2026-09-10', daysToSell: 9, netProfitCents: 3000,
+    shippingCostCents: 600, shippingCostSource: 'estimated',
+    saleDate: '2026-09-10', daysToSell: 9, netProfitCents: 2400,
     forcedLiquidation: false, createdAt: stamp, updatedAt: stamp,
   };
 }

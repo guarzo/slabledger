@@ -6,6 +6,7 @@ import type { SubjectRef } from './psaCampaign';
 
 export type Phase = 'pending' | 'active' | 'closed';
 export type SaleChannel = 'ebay' | 'website' | 'inperson' | 'tcgplayer' | 'local' | 'other' | 'gamestop' | 'cardshow' | 'doubleholo';
+export type ShippingCostSource = '' | 'actual' | 'estimated' | 'not_applicable';
 
 export interface Campaign {
   id: string;
@@ -135,6 +136,8 @@ export interface Sale {
   saleChannel: SaleChannel;
   salePriceCents: number;
   saleFeeCents: number;
+  shippingCostCents: number;
+  shippingCostSource: ShippingCostSource;
   saleDate: string;
   daysToSell: number;
   netProfitCents: number;

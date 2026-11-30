@@ -27,6 +27,7 @@ vi.mock('../../src/js/api', () => ({
       totalSpendCents: 0,
       totalRevenueCents: 0,
       totalFeesCents: 0,
+      totalShippingCents: 0,
       netProfitCents: 0,
       roi: 0,
       avgDaysToSell: 0,

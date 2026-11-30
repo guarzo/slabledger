@@ -2,17 +2,18 @@ package inventory
 
 // CampaignPNL contains overall profit/loss metrics for a campaign.
 type CampaignPNL struct {
-	CampaignID        string  `json:"campaignId"`
-	TotalSpendCents   int     `json:"totalSpendCents"`   // Sum of buyCost + sourcingFee
-	TotalRevenueCents int     `json:"totalRevenueCents"` // Sum of salePriceCents
-	TotalFeesCents    int     `json:"totalFeesCents"`    // Sum of saleFeeCents
-	NetProfitCents    int     `json:"netProfitCents"`    // Sum of netProfitCents
-	ROI               float64 `json:"roi"`               // netProfit / totalSpend
-	AvgDaysToSell     float64 `json:"avgDaysToSell"`
-	TotalPurchases    int     `json:"totalPurchases"`
-	TotalSold         int     `json:"totalSold"`
-	TotalUnsold       int     `json:"totalUnsold"`
-	SellThroughPct    float64 `json:"sellThroughPct"` // totalSold / totalPurchases
+	CampaignID         string  `json:"campaignId"`
+	TotalSpendCents    int     `json:"totalSpendCents"`    // Sum of buyCost + sourcingFee
+	TotalRevenueCents  int     `json:"totalRevenueCents"`  // Sum of salePriceCents
+	TotalFeesCents     int     `json:"totalFeesCents"`     // Sum of saleFeeCents
+	TotalShippingCents int     `json:"totalShippingCents"` // Sum of shippingCostCents
+	NetProfitCents     int     `json:"netProfitCents"`     // Sum of netProfitCents
+	ROI                float64 `json:"roi"`                // netProfit / totalSpend
+	AvgDaysToSell      float64 `json:"avgDaysToSell"`
+	TotalPurchases     int     `json:"totalPurchases"`
+	TotalSold          int     `json:"totalSold"`
+	TotalUnsold        int     `json:"totalUnsold"`
+	SellThroughPct     float64 `json:"sellThroughPct"` // totalSold / totalPurchases
 }
 
 // ChannelPNL contains P&L broken down by sale channel.
@@ -21,6 +22,7 @@ type ChannelPNL struct {
 	SaleCount      int         `json:"saleCount"`
 	RevenueCents   int         `json:"revenueCents"`
 	FeesCents      int         `json:"feesCents"`
+	ShippingCents  int         `json:"shippingCents"`
 	NetProfitCents int         `json:"netProfitCents"`
 	AvgDaysToSell  float64     `json:"avgDaysToSell"`
 }

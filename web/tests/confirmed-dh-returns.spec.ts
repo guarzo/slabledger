@@ -28,7 +28,8 @@ for (const width of [1440, 390]) {
       const sale: Sale | null = card.cert === '162787413' ? {
         id: '30000000-0000-4000-8000-000000000848', purchaseId: p.id,
         saleChannel: 'ebay', salePriceCents: 2600, saleFeeCents: 465,
-        saleDate: '2026-09-26', daysToSell: 25, netProfitCents: 1135,
+        shippingCostCents: 600, shippingCostSource: 'estimated',
+        saleDate: '2026-09-26', daysToSell: 25, netProfitCents: 535,
         forcedLiquidation: false, orderId: 'ext-848', createdAt: stamp, updatedAt: stamp,
       } : null;
       const expectedSaleId = sale?.id ?? null;

@@ -24,6 +24,7 @@ function pnl(overrides: Partial<CampaignPNL>): CampaignPNL {
     totalSpendCents: 0,
     totalRevenueCents: 0,
     totalFeesCents: 0,
+    totalShippingCents: 0,
     netProfitCents: 0,
     roi: 0,
     avgDaysToSell: 0,
