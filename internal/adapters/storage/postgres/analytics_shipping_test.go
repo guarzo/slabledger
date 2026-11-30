@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"testing"
+	"time"
 
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/portfolio"
@@ -115,6 +116,56 @@ func TestShippingPNL(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestWeeklyShippingIncludesRecentSaleOfOlderPurchase(t *testing.T) {
+	db := setupTestDB(t)
+	ctx, logger := t.Context(), mocks.NewMockLogger()
+	analytics := NewAnalyticsStore(db.DB, logger)
+	purchases := NewPurchaseStore(db.DB, logger)
+	svc := portfolio.NewService(NewCampaignStore(db.DB, logger), analytics, NewFinanceStore(db.DB, logger), logger)
+	_, err := db.ExecContext(ctx, `INSERT INTO campaigns (id, name, phase, created_at, updated_at) VALUES ('camp-1', 'Test', 'active', NOW(), NOW())`)
+	require.NoError(t, err)
+	now := time.Now()
+	today, old := now.Format(time.DateOnly), now.AddDate(0, -6, 0).Format(time.DateOnly)
+	sold, unsold, stale := makeTestPurchase(), makeTestPurchase(), makeTestPurchase()
+	sold.PurchaseDate, unsold.PurchaseDate, stale.PurchaseDate = old, today, old
+	for _, p := range []*inventory.Purchase{sold, unsold, stale} {
+		require.NoError(t, purchases.CreatePurchase(ctx, p))
+	}
+	sale := makeTestSale(sold.ID)
+	sale.SaleDate, sale.SaleChannel = today, inventory.SaleChannelEbay
+	sale.ShippingCostSource, sale.ShippingCostCents = inventory.ShippingCostEstimated, 600
+	sale.NetProfitCents = 400 // 6000 sale - 5000 purchase - 600 shipping
+	require.NoError(t, NewSaleStore(db.DB, logger).CreateSale(ctx, sale))
+
+	review, err := svc.GetWeeklyReviewSummary(ctx)
+	require.NoError(t, err)
+	history, err := svc.GetWeeklyHistory(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	snapshot, err := svc.GetSnapshot(ctx)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		week *inventory.WeeklyReviewSummary
+	}{
+		{"review", review}, {"history", &history[0]}, {"snapshot", snapshot.WeeklyReview},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, 1, tc.week.PurchasesThisWeek)
+			require.Equal(t, 1, tc.week.SalesThisWeek)
+			require.Equal(t, 400, tc.week.ProfitThisWeekCents)
+			require.Len(t, tc.week.ByChannel, 1)
+			require.Equal(t, 600, tc.week.ByChannel[0].ShippingCents)
+		})
+	}
+	// The inclusive cutoff admits both kinds of activity, not all history.
+	rows, err := analytics.GetAllPurchasesWithSales(ctx, inventory.WithSinceDate(today))
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, unsold.ID, rows[0].Purchase.ID)
+	require.Equal(t, sold.ID, rows[1].Purchase.ID)
 }
 
 func TestGrossTimingMetrics_CapitalTimelineAnd30dRecovery(t *testing.T) {

@@ -271,6 +271,9 @@ func TestCreateBulkSales_FreezesProvenance(t *testing.T) {
 	if discretionarySale.ShippingCostCents != 600 || discretionarySale.ShippingCostSource != inventory.ShippingCostEstimated {
 		t.Errorf("stored bulk shipping = %d/%q, want 600/estimated", discretionarySale.ShippingCostCents, discretionarySale.ShippingCostSource)
 	}
+	if discretionarySale.NetProfitCents != -32600 { // 20000 sale - 50000 purchase - 2000 fee - 600 shipping
+		t.Errorf("stored bulk net profit = %d, want -32600", discretionarySale.NetProfitCents)
+	}
 	if discretionarySale.SaleReason != inventory.SaleReasonDiscretionary {
 		t.Errorf("SaleReason = %q, want %q", discretionarySale.SaleReason, inventory.SaleReasonDiscretionary)
 	}

@@ -526,8 +526,8 @@ keeps it in sync with `sale_reason` (`forced_liquidation = (sale_reason =
 non-empty reason rather than silently falling out of reason-based analysis.
 
 **Trigger:** `campaign_sales_derive_shipping_cost_trg` (BEFORE INSERT, added
-migration 000053) — supports the previous application image, which omits the
-shipping columns. When `shipping_cost_source` is empty, exact raw channels
+migration 000053) — handles old-shaped INSERTs that omit the shipping columns.
+It does not make a pre-000053 image a supported startup target. When `shipping_cost_source` is empty, exact raw channels
 `inperson`, `local`, `gamestop`, and `cardshow` receive zero cost with
 `not_applicable`; every other channel receives an `estimated` 600 cents plus
 1,000 cents only when `sale_price_cents > 20000`. The trigger subtracts that

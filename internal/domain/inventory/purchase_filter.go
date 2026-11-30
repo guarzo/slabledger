@@ -10,7 +10,7 @@ type PurchaseFilter struct {
 // PurchaseFilterOpt is a functional option for configuring PurchaseFilter.
 type PurchaseFilterOpt func(*PurchaseFilter)
 
-// WithSinceDate returns an option that filters purchases to those on or after the given date (YYYY-MM-DD).
+// WithSinceDate includes rows purchased or sold on or after the given date (YYYY-MM-DD).
 func WithSinceDate(d string) PurchaseFilterOpt {
 	return func(f *PurchaseFilter) { f.SinceDate = d }
 }

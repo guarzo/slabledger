@@ -220,7 +220,7 @@ func (as *AnalyticsStore) GetAllPurchasesWithSales(ctx context.Context, opts ...
 	var args []any
 
 	if f.SinceDate != "" {
-		conditions = append(conditions, fmt.Sprintf("p.purchase_date >= $%d", len(args)+1))
+		conditions = append(conditions, "(p.purchase_date >= $1 OR s.sale_date >= $1)")
 		args = append(args, f.SinceDate)
 	}
 	if f.ExcludeArchived {
