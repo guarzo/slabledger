@@ -70,6 +70,7 @@ type ServerDependencies struct {
 	PSAPushQueue              psacampaign.PushQueueStore       // optional: PSA campaign push-queue reader/writer
 	PSACatalogStore           psacampaign.CatalogStore         // optional: PSA portal catalog reader (spec lists + subjects)
 	PSAApprovalSigner         psacampaign.ApprovalSigner       // optional: signs push approvals; nil = publish endpoint disabled
+	PSAHarvestTrigger         handlers.PSAHarvestTrigger       // optional: starts harvester after approval
 }
 
 // EnvVarValidation holds the result of environment variable validation
@@ -327,6 +328,9 @@ func campaignsHandlerOptions(deps ServerDependencies) []handlers.CampaignsHandle
 	}
 	if deps.PSAApprovalSigner != nil {
 		opts = append(opts, handlers.WithPSAApprovalSigner(deps.PSAApprovalSigner))
+	}
+	if deps.PSAHarvestTrigger != nil {
+		opts = append(opts, handlers.WithPSAHarvestTrigger(deps.PSAHarvestTrigger))
 	}
 	return opts
 }

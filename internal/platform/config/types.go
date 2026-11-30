@@ -296,6 +296,9 @@ type PSAPortalConfig struct {
 	// without stranding approvals already queued (PSA_PUSH_SIGNING_KEY_ID).
 	// Optional; defaults to "default".
 	PushSigningKeyID string
+	// HarvestTriggerToken is an app-scoped Fly deploy token limited to the
+	// slabledger-psa-harvest app. It is only used after a push is approved.
+	HarvestTriggerToken string
 }
 
 // PSASyncConfig controls the background PSA portal sync scheduler.
