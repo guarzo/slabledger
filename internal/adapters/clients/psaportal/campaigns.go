@@ -89,7 +89,7 @@ func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampai
 	for _, id := range catalogOrder {
 		catalog = append(catalog, catalogByID[id])
 	}
-	return out, catalog, complete && len(out) > 0 && expectedItems > 0 && fetchedItems >= expectedItems, nil
+	return out, catalog, complete && fetchedItems == expectedItems, nil
 }
 
 // fetchCampaignNames paginates the campaign list endpoint and returns each
@@ -186,12 +186,19 @@ func campaignItems(root any) (items []any, pageSize, totalCount int, err error) 
 	if !ok {
 		return nil, 0, 0, fmt.Errorf("psaportal: campaignsResponse not an object")
 	}
-	itemsRaw, _ := cr["items"].([]any)
+	itemsRaw, ok := cr["items"].([]any)
+	if !ok {
+		return nil, 0, 0, fmt.Errorf("psaportal: campaign list missing items")
+	}
 	pageSize = asInt(cr["pageSize"])
 	if pageSize <= 0 {
 		return nil, 0, 0, fmt.Errorf("psaportal: invalid pageSize %d in campaign list response", pageSize)
 	}
-	return itemsRaw, pageSize, asInt(cr["totalCount"]), nil
+	total, ok := cr["totalCount"].(float64)
+	if !ok || total < 0 || total != float64(int(total)) {
+		return nil, 0, 0, fmt.Errorf("psaportal: invalid totalCount in campaign list response")
+	}
+	return itemsRaw, pageSize, int(total), nil
 }
 
 // mapListItem maps one campaignsResponse.items[] entry into a PortalCampaign.

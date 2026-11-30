@@ -158,6 +158,22 @@ func TestFetchCampaigns_MultiPage(t *testing.T) {
 	}
 }
 
+func TestFetchCampaigns_CompleteEmptyFleetIsReady(t *testing.T) {
+	page := buildListEnvelope(t, []any{}, 1, 0)
+	c := New(&fakeFetcher{routes: map[string]string{campaignsListPath: string(page)}}, Config{})
+
+	got, _, complete, err := c.FetchCampaigns(context.Background())
+	if err != nil {
+		t.Fatalf("FetchCampaigns: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("campaigns = %v, want empty", got)
+	}
+	if !complete {
+		t.Fatal("a fully read zero-campaign list must be complete")
+	}
+}
+
 func TestFetchCampaigns_InconsistentPaginationIsIncomplete(t *testing.T) {
 	editRoot := map[string]any{"formData": map[string]any{}}
 	packed, err := EncodeRefPacked(editRoot)
@@ -187,7 +203,7 @@ func TestFetchCampaigns_InconsistentPaginationIsIncomplete(t *testing.T) {
 			page2: buildListEnvelope(t, []any{}, 2, 2),
 		},
 		{
-			name:  "missing advertised total",
+			name:  "items exceed advertised total",
 			page1: buildListEnvelope(t, []any{campaignItem("id-1", "One")}, 1, 0),
 			page2: buildListEnvelope(t, []any{}, 1, 0),
 		},
@@ -230,6 +246,17 @@ func (f *multiPageFetcher) Do(_ context.Context, req FetchRequest) (FetchRespons
 		return FetchResponse{Status: 200, Body: string(f.page1)}, nil
 	}
 	return FetchResponse{Status: 200, Body: string(f.editEnv)}, nil
+}
+
+func TestCampaignItems_RejectsMissingTotalCount(t *testing.T) {
+	_, _, _, err := campaignItems(map[string]any{
+		"campaignsResponse": map[string]any{
+			"items": []any{}, "pageSize": float64(1),
+		},
+	})
+	if err == nil {
+		t.Fatal("campaignItems accepted a missing totalCount")
+	}
 }
 
 func TestFetchCampaigns_InvalidPageSize(t *testing.T) {
