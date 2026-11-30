@@ -158,6 +158,62 @@ func TestFetchCampaigns_MultiPage(t *testing.T) {
 	}
 }
 
+func TestFetchCampaigns_InconsistentPaginationIsIncomplete(t *testing.T) {
+	editRoot := map[string]any{"formData": map[string]any{}}
+	packed, err := EncodeRefPacked(editRoot)
+	if err != nil {
+		t.Fatalf("EncodeRefPacked edit: %v", err)
+	}
+	editBody, err := json.Marshal(map[string]any{
+		"type": "data", "nodes": []any{map[string]any{"type": "data", "data": packed}},
+	})
+	if err != nil {
+		t.Fatalf("marshal edit: %v", err)
+	}
+
+	tests := []struct {
+		name  string
+		page1 []byte
+		page2 []byte
+	}{
+		{
+			name:  "empty trailing page before advertised total",
+			page1: buildListEnvelope(t, []any{campaignItem("id-1", "One")}, 1, 2),
+			page2: buildListEnvelope(t, []any{}, 1, 2),
+		},
+		{
+			name:  "short page before advertised total",
+			page1: buildListEnvelope(t, []any{campaignItem("id-1", "One")}, 2, 2),
+			page2: buildListEnvelope(t, []any{}, 2, 2),
+		},
+		{
+			name:  "missing advertised total",
+			page1: buildListEnvelope(t, []any{campaignItem("id-1", "One")}, 1, 0),
+			page2: buildListEnvelope(t, []any{}, 1, 0),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			c := New(&multiPageFetcher{
+				page1: tt.page1, page2: tt.page2, editEnv: editBody, calls: &calls,
+			}, Config{})
+
+			got, _, complete, err := c.FetchCampaigns(context.Background())
+			if err != nil {
+				t.Fatalf("FetchCampaigns: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("campaigns = %d, want the decoded first-page campaign", len(got))
+			}
+			if complete {
+				t.Fatal("FetchCampaigns reported complete before reaching advertised totalCount")
+			}
+		})
+	}
+}
+
 // multiPageFetcher serves list pages 1 and 2 distinctly (keyed on the
 // "&page=" query suffix) and a canned edit-form response for everything else.
 type multiPageFetcher struct {

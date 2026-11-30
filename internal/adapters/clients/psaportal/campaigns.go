@@ -27,6 +27,7 @@ func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampai
 	var catalogOrder []string
 	page := 1
 	fetchedItems := 0
+	expectedItems := -1
 	for {
 		root, err := c.getRefPacked(ctx, fmt.Sprintf("%s%s&page=%d", c.baseURL(), campaignsListPath, page))
 		if err != nil {
@@ -37,6 +38,11 @@ func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampai
 			return nil, nil, false, err
 		}
 		fetchedItems += len(items)
+		if expectedItems < 0 {
+			expectedItems = totalCount
+		} else if totalCount != expectedItems {
+			complete = false
+		}
 		for _, it := range items {
 			pc, err := mapListItem(it)
 			if err != nil {
@@ -83,7 +89,7 @@ func (c *Client) FetchCampaigns(ctx context.Context) ([]psacampaign.PortalCampai
 	for _, id := range catalogOrder {
 		catalog = append(catalog, catalogByID[id])
 	}
-	return out, catalog, complete && len(out) > 0, nil
+	return out, catalog, complete && len(out) > 0 && expectedItems > 0 && fetchedItems >= expectedItems, nil
 }
 
 // fetchCampaignNames paginates the campaign list endpoint and returns each
