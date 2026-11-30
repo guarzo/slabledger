@@ -9,30 +9,47 @@
 # PSA pipeline down for days in 2026-07. This check makes that mismatch fail loudly.
 set -euo pipefail
 
-DOCKERFILE="Dockerfile.harvest"
-LOCKFILE="web/package-lock.json"
+DOCKERFILE=${DOCKERFILE:-Dockerfile.harvest}
+LOCKFILE=${LOCKFILE:-web/package-lock.json}
+sync=false
+case "${1:-}" in
+  "") ;;
+  --sync) sync=true ;;
+  *) echo "Usage: $0 [--sync]" >&2; exit 2 ;;
+esac
 
-# e.g. FROM mcr.microsoft.com/playwright:v1.61.1-noble  ->  1.61.1
-# `|| true` keeps a no-match from tripping `set -o pipefail` so the empty-value
-# diagnostics below stay reachable.
-image_ver=$(grep -oE 'mcr\.microsoft\.com/playwright:v[0-9]+\.[0-9]+\.[0-9]+' "$DOCKERFILE" \
-  | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+# Use the unique FROM line for both validation and synchronization; ignore comments.
+image_pattern='^[[:space:]]*FROM mcr\.microsoft\.com/playwright:v[0-9]+\.[0-9]+\.[0-9]+-noble([[:space:]]*)$'
+image_lines=$(grep -cE "$image_pattern" "$DOCKERFILE" || true)
+image_ver=$(sed -nE 's|^[[:space:]]*FROM mcr\.microsoft\.com/playwright:v([0-9]+\.[0-9]+\.[0-9]+)-noble[[:space:]]*$|\1|p' "$DOCKERFILE")
 
 # Use the lockfile-resolved version — that is what `npm ci` installs into the
 # harvester image, so it must match the baked-in Chromium. The package.json range
 # (e.g. "^1.61.1") can resolve to a different patch.
-pkg_ver=$(jq -r '.packages["node_modules/@playwright/test"].version // empty' "$LOCKFILE" 2>/dev/null || true)
-
-if [ -z "$image_ver" ]; then
-  echo "FAIL: could not parse Playwright base image tag from $DOCKERFILE"
+if ! pkg_ver=$(jq -er '.packages["node_modules/@playwright/test"].version // empty' "$LOCKFILE" 2>/dev/null); then
+  echo "FAIL: could not parse @playwright/test version from $LOCKFILE"
   exit 1
 fi
-if [ -z "$pkg_ver" ]; then
-  echo "FAIL: could not read @playwright/test version from $LOCKFILE"
+
+if [ "$image_lines" -ne 1 ] || [ -z "$image_ver" ]; then
+  echo "FAIL: expected exactly one Playwright base image tag in $DOCKERFILE"
+  exit 1
+fi
+if [[ ! "$pkg_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "FAIL: could not read a strict @playwright/test version from $LOCKFILE"
   exit 1
 fi
 
 if [ "$image_ver" != "$pkg_ver" ]; then
+  if $sync; then
+    tmp=$(mktemp "${DOCKERFILE}.tmp.XXXXXX")
+    sed -E "s|^([[:space:]]*FROM mcr\\.microsoft\\.com/playwright:)v${image_ver}-noble([[:space:]]*)$|\\1v${pkg_ver}-noble\\2|" \
+      "$DOCKERFILE" > "$tmp"
+    chmod --reference="$DOCKERFILE" "$tmp"
+    mv "$tmp" "$DOCKERFILE"
+    echo "Synced Playwright version: v$image_ver -> v$pkg_ver."
+    exit 0
+  fi
   echo "FAIL: Playwright version mismatch — harvester Chromium will not launch."
   echo "  $DOCKERFILE base image: v$image_ver"
   echo "  $LOCKFILE @playwright/test: $pkg_ver"
