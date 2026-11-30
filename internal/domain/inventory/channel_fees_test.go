@@ -129,3 +129,139 @@ func TestNormalizeChannel(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveShippingCost(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+
+	tests := []struct {
+		name           string
+		channel        SaleChannel
+		salePriceCents int
+		actual         *int
+		wantCost       int
+		wantSource     ShippingCostSource
+	}{
+		{
+			name:           "eBay 20,000 cents -> 600 estimated",
+			channel:        SaleChannelEbay,
+			salePriceCents: 20000,
+			actual:         nil,
+			wantCost:       600,
+			wantSource:     ShippingCostEstimated,
+		},
+		{
+			name:           "eBay 20,001 cents -> 1600 estimated",
+			channel:        SaleChannelEbay,
+			salePriceCents: 20001,
+			actual:         nil,
+			wantCost:       1600,
+			wantSource:     ShippingCostEstimated,
+		},
+		{
+			name:           "eBay actual 425 -> 425 actual",
+			channel:        SaleChannelEbay,
+			salePriceCents: 20000,
+			actual:         intPtr(425),
+			wantCost:       425,
+			wantSource:     ShippingCostActual,
+		},
+		{
+			name:           "eBay actual zero -> zero actual",
+			channel:        SaleChannelEbay,
+			salePriceCents: 20000,
+			actual:         intPtr(0),
+			wantCost:       0,
+			wantSource:     ShippingCostActual,
+		},
+		{
+			name:           "eBay negative actual falls back to estimate",
+			channel:        SaleChannelEbay,
+			salePriceCents: 20000,
+			actual:         intPtr(-50),
+			wantCost:       600,
+			wantSource:     ShippingCostEstimated,
+		},
+		{
+			name:           "TCGPlayer missing actual -> estimated",
+			channel:        SaleChannelTCGPlayer,
+			salePriceCents: 15000,
+			actual:         nil,
+			wantCost:       600,
+			wantSource:     ShippingCostEstimated,
+		},
+		{
+			name:           "Website missing actual -> estimated",
+			channel:        SaleChannelWebsite,
+			salePriceCents: 25000,
+			actual:         nil,
+			wantCost:       1600,
+			wantSource:     ShippingCostEstimated,
+		},
+		{
+			name:           "DoubleHolo missing actual -> estimated",
+			channel:        SaleChannelDoubleHolo,
+			salePriceCents: 10000,
+			actual:         nil,
+			wantCost:       600,
+			wantSource:     ShippingCostEstimated,
+		},
+		{
+			name:           "Other missing actual -> estimated",
+			channel:        SaleChannelOther,
+			salePriceCents: 20000,
+			actual:         nil,
+			wantCost:       600,
+			wantSource:     ShippingCostEstimated,
+		},
+		{
+			name:           "Other sale price > 20,000 -> 1600 estimated",
+			channel:        SaleChannelOther,
+			salePriceCents: 20001,
+			actual:         nil,
+			wantCost:       1600,
+			wantSource:     ShippingCostEstimated,
+		},
+		{
+			name:           "InPerson no-shipping -> zero not applicable even with actual",
+			channel:        SaleChannelInPerson,
+			salePriceCents: 20000,
+			actual:         intPtr(500),
+			wantCost:       0,
+			wantSource:     ShippingCostNotApplicable,
+		},
+		{
+			name:           "Local no-shipping -> zero not applicable even with actual",
+			channel:        SaleChannelLocal,
+			salePriceCents: 20000,
+			actual:         intPtr(500),
+			wantCost:       0,
+			wantSource:     ShippingCostNotApplicable,
+		},
+		{
+			name:           "GameStop no-shipping -> zero not applicable even with actual",
+			channel:        SaleChannelGameStop,
+			salePriceCents: 20000,
+			actual:         intPtr(500),
+			wantCost:       0,
+			wantSource:     ShippingCostNotApplicable,
+		},
+		{
+			name:           "CardShow no-shipping -> zero not applicable even with actual",
+			channel:        SaleChannelCardShow,
+			salePriceCents: 20000,
+			actual:         intPtr(500),
+			wantCost:       0,
+			wantSource:     ShippingCostNotApplicable,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotCost, gotSource := ResolveShippingCost(tt.channel, tt.salePriceCents, tt.actual)
+			if gotCost != tt.wantCost || gotSource != tt.wantSource {
+				t.Errorf("ResolveShippingCost(%s, %d, %v) = (%d, %s), want (%d, %s)",
+					tt.channel, tt.salePriceCents, tt.actual, gotCost, gotSource, tt.wantCost, tt.wantSource)
+			}
+		})
+	}
+}
