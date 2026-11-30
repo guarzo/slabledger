@@ -29,7 +29,7 @@ printf ' trailing garbage' >> "$tmp/package-lock.json"
 expect_fail --sync
 printf '{}\n%s\n' '{"packages":{"node_modules/@playwright/test":{"version":"1.2.4"}}}' > "$tmp/package-lock.json"
 expect_fail --sync
-write_lock $'1.2.4\n'
+printf '%s\n' '{"packages":{"node_modules/@playwright/test":{"version":"1.2.4\n"}}}' > "$tmp/package-lock.json"
 expect_fail --sync
 write_lock 1.2.4
 write_docker 'FROM alpine:latest'
