@@ -184,13 +184,17 @@ jobs:
 
             now=$(date -u +%s)
             remaining=$(( deadline - now ))
+            request_timeout="$remaining"
             if [ "$remaining" -le 0 ]; then
-              break
+              request_timeout=15
             fi
-            if body=$(curl -sS --fail-with-body --max-time "$remaining" \
+            if body=$(curl -sS --fail-with-body --max-time "$request_timeout" \
               -H "Authorization: Bearer $PSA_API_TOKEN" "$PSA_STATUS_URL") && check_snapshot "$body"; then
               echo "snapshotFetchedAt advanced near the repaired start: $before -> $fetched"
               exit 0
+            fi
+            if [ "$remaining" -le 0 ]; then
+              break
             fi
           done
 
