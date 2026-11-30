@@ -402,3 +402,136 @@ func TestComputeAnalysisDeltasExcludesExternal(t *testing.T) {
 		t.Errorf("NewSaleCents=%d, want 12000 (external row must be excluded)", d.NewSaleCents)
 	}
 }
+
+// --- TestComputeAnalysisAllInCostDenominator ---
+
+func TestComputeAnalysisAllInCostDenominator(t *testing.T) {
+	// Proves that a 600-cent shipping reduction in stored NetProfitCents increases
+	// the derived cost basis (revenue - netProfit) by 600 and changes ROI to the
+	// all-in value across SplitPNL (discretionary, forced, byReason) and
+	// PNLByConfidenceBuy cohorts.
+	now := time.Date(2026, 7, 6, 0, 0, 0, 0, time.UTC)
+	c := inventory.Campaign{ID: "c1", Name: "AllIn", Phase: inventory.PhaseActive}
+
+	pDisc := inventory.Purchase{
+		CampaignID:                      "c1",
+		BuyCostCents:                    8000,
+		PSASourcingFeeCents:             300,
+		CLValueAtPurchaseCents:          10000,
+		CLPolicyConfidenceMinAtPurchase: intPtr(3),
+		PurchaseDate:                    "2026-06-01",
+	}
+	pForced := inventory.Purchase{
+		CampaignID:                      "c1",
+		BuyCostCents:                    7000,
+		PSASourcingFeeCents:             300,
+		CLValueAtPurchaseCents:          10000,
+		CLPolicyConfidenceMinAtPurchase: intPtr(2),
+		PurchaseDate:                    "2026-06-02",
+	}
+
+	// Pre-shipping:
+	//   disc:   salePrice=12000, fee=1200, shipping=0 -> netProfit=2500, derivedCost=9500, ROI=2500/9500*100
+	//   forced: salePrice=8000,  fee=800,  shipping=0 -> netProfit=-100, derivedCost=8100, ROI=-100/8100*100
+	preRows := []inventory.PurchaseWithSale{
+		{
+			Purchase: pDisc,
+			Sale: &inventory.Sale{
+				SaleChannel:       inventory.SaleChannelEbay,
+				SalePriceCents:    12000,
+				SaleFeeCents:      1200,
+				NetProfitCents:    inventory.CalculateNetProfit(12000, 8000, 300, 1200, 0),
+				SaleDate:          "2026-06-10",
+				ForcedLiquidation: false,
+				SaleReason:        inventory.SaleReasonDiscretionary,
+			},
+		},
+		{
+			Purchase: pForced,
+			Sale: &inventory.Sale{
+				SaleChannel:       inventory.SaleChannelEbay,
+				SalePriceCents:    8000,
+				SaleFeeCents:      800,
+				NetProfitCents:    inventory.CalculateNetProfit(8000, 7000, 300, 800, 0),
+				SaleDate:          "2026-06-11",
+				ForcedLiquidation: true,
+				SaleReason:        inventory.SaleReasonInvoicePressure,
+			},
+		},
+	}
+
+	// With 600-cent outbound shipping:
+	//   disc:   netProfit=1900, derivedCost=12000-1900=10100 (+600), ROI=1900/10100*100
+	//   forced: netProfit=-700, derivedCost=8000-(-700)=8700 (+600), ROI=-700/8700*100
+	postRows := []inventory.PurchaseWithSale{
+		{
+			Purchase: pDisc,
+			Sale: &inventory.Sale{
+				SaleChannel:        inventory.SaleChannelEbay,
+				SalePriceCents:     12000,
+				SaleFeeCents:       1200,
+				ShippingCostCents:  600,
+				ShippingCostSource: inventory.ShippingCostEstimated,
+				NetProfitCents:     inventory.CalculateNetProfit(12000, 8000, 300, 1200, 600),
+				SaleDate:           "2026-06-10",
+				ForcedLiquidation:  false,
+				SaleReason:         inventory.SaleReasonDiscretionary,
+			},
+		},
+		{
+			Purchase: pForced,
+			Sale: &inventory.Sale{
+				SaleChannel:        inventory.SaleChannelEbay,
+				SalePriceCents:     8000,
+				SaleFeeCents:       800,
+				ShippingCostCents:  600,
+				ShippingCostSource: inventory.ShippingCostEstimated,
+				NetProfitCents:     inventory.CalculateNetProfit(8000, 7000, 300, 800, 600),
+				SaleDate:           "2026-06-11",
+				ForcedLiquidation:  true,
+				SaleReason:         inventory.SaleReasonInvoicePressure,
+			},
+		},
+	}
+
+	pre := ComputeAnalysis([]inventory.Campaign{c}, preRows, nil, "", now).Campaigns[0]
+	post := ComputeAnalysis([]inventory.Campaign{c}, postRows, nil, "", now).Campaigns[0]
+
+	preDiscCost := pre.PNL.Discretionary.RevenueCents - pre.PNL.Discretionary.NetProfitCents
+	postDiscCost := post.PNL.Discretionary.RevenueCents - post.PNL.Discretionary.NetProfitCents
+	if preDiscCost != 9500 || postDiscCost != 10100 || postDiscCost-preDiscCost != 600 {
+		t.Fatalf("discretionary derived cost: pre=%d post=%d, want 9500 -> 10100 (+600)", preDiscCost, postDiscCost)
+	}
+	approx(t, "pre.PNL.Discretionary.ROIPct", pre.PNL.Discretionary.ROIPct, 2500.0/9500.0*100, 0.0001)
+	approx(t, "post.PNL.Discretionary.ROIPct", post.PNL.Discretionary.ROIPct, 1900.0/10100.0*100, 0.0001)
+	approx(t, "post.PNL.ByReason[discretionary].ROIPct", post.PNL.ByReason[inventory.SaleReasonDiscretionary].ROIPct, 1900.0/10100.0*100, 0.0001)
+
+	preForcedCost := pre.PNL.Forced.RevenueCents - pre.PNL.Forced.NetProfitCents
+	postForcedCost := post.PNL.Forced.RevenueCents - post.PNL.Forced.NetProfitCents
+	if preForcedCost != 8100 || postForcedCost != 8700 || postForcedCost-preForcedCost != 600 {
+		t.Fatalf("forced derived cost: pre=%d post=%d, want 8100 -> 8700 (+600)", preForcedCost, postForcedCost)
+	}
+	approx(t, "pre.PNL.Forced.ROIPct", pre.PNL.Forced.ROIPct, -100.0/8100.0*100, 0.0001)
+	approx(t, "post.PNL.Forced.ROIPct", post.PNL.Forced.ROIPct, -700.0/8700.0*100, 0.0001)
+	approx(t, "post.PNL.ByReason[invoice_pressure].ROIPct", post.PNL.ByReason[inventory.SaleReasonInvoicePressure].ROIPct, -700.0/8700.0*100, 0.0001)
+
+	// Cohort rows: sorted by confidence ("2", "70-75") then ("3", "80-85").
+	if len(post.PNLByConfidenceBuy) != 2 {
+		t.Fatalf("expected 2 cohorts, got %d", len(post.PNLByConfidenceBuy))
+	}
+	cohortForcedPre := pre.PNLByConfidenceBuy[0]
+	cohortForcedPost := post.PNLByConfidenceBuy[0]
+	if (cohortForcedPost.RevenueCents-cohortForcedPost.NetProfitCents)-(cohortForcedPre.RevenueCents-cohortForcedPre.NetProfitCents) != 600 {
+		t.Errorf("forced cohort derived cost delta = %d, want 600",
+			(cohortForcedPost.RevenueCents-cohortForcedPost.NetProfitCents)-(cohortForcedPre.RevenueCents-cohortForcedPre.NetProfitCents))
+	}
+	approx(t, "cohortForcedPost.ROIPct", cohortForcedPost.ROIPct, -700.0/8700.0*100, 0.0001)
+
+	cohortDiscPre := pre.PNLByConfidenceBuy[1]
+	cohortDiscPost := post.PNLByConfidenceBuy[1]
+	if (cohortDiscPost.RevenueCents-cohortDiscPost.NetProfitCents)-(cohortDiscPre.RevenueCents-cohortDiscPre.NetProfitCents) != 600 {
+		t.Errorf("discretionary cohort derived cost delta = %d, want 600",
+			(cohortDiscPost.RevenueCents-cohortDiscPost.NetProfitCents)-(cohortDiscPre.RevenueCents-cohortDiscPre.NetProfitCents))
+	}
+	approx(t, "cohortDiscPost.ROIPct", cohortDiscPost.ROIPct, 1900.0/10100.0*100, 0.0001)
+}

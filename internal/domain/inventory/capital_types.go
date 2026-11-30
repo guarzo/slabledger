@@ -46,8 +46,8 @@ type InvoiceSellThrough struct {
 // The repository returns this; domain logic computes derived fields (WeeksToCover, Trend, AlertLevel).
 type CapitalRawData struct {
 	OutstandingCents          int // Unpaid purchases minus payments
-	RecoveryRate30dCents      int // Sale revenue in last 30 days
-	RecoveryRate30dPriorCents int // Sale revenue in days 31-60
+	RecoveryRate30dCents      int // Gross sale revenue (sale_price_cents) in last 30 days
+	RecoveryRate30dPriorCents int // Gross sale revenue (sale_price_cents) in days 31-60
 	RefundedCents             int // Total refunds
 	PaidCents                 int // Total paid
 	UnpaidInvoiceCount        int // Count of unpaid invoices
@@ -56,8 +56,8 @@ type CapitalRawData struct {
 // CapitalSummary provides a snapshot of current capital exposure with recovery velocity.
 type CapitalSummary struct {
 	OutstandingCents          int           `json:"outstandingCents"`          // Unpaid purchases minus payments
-	RecoveryRate30dCents      int           `json:"recoveryRate30dCents"`      // Sale revenue in last 30 days
-	RecoveryRate30dPriorCents int           `json:"recoveryRate30dPriorCents"` // Sale revenue in days 31-60
+	RecoveryRate30dCents      int           `json:"recoveryRate30dCents"`      // Gross sale revenue (sale_price_cents) in last 30 days
+	RecoveryRate30dPriorCents int           `json:"recoveryRate30dPriorCents"` // Gross sale revenue (sale_price_cents) in days 31-60
 	WeeksToCover              float64       `json:"weeksToCover"`              // outstanding / weekly recovery rate (99 = no data)
 	RecoveryTrend             RecoveryTrend `json:"recoveryTrend"`
 	AlertLevel                AlertLevel    `json:"alertLevel"`

@@ -147,6 +147,8 @@ type SellSheetTotals struct {
 }
 
 // DailyCapitalPoint represents a single day in the capital deployment timeline.
+// CumulativeRecoveryCents sums gross sale revenue (sale_price_cents) to measure
+// cashflow timing rather than net profitability.
 type DailyCapitalPoint struct {
 	Date                    string `json:"date"`
 	CumulativeSpendCents    int    `json:"cumulativeSpendCents"`

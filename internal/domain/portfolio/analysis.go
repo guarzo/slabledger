@@ -149,6 +149,8 @@ func computeSplitPNL(rows []inventory.PurchaseWithSale) SplitPNL {
 }
 
 // roiPct computes netProfit/(revenue-netProfit)*100, returning 0 when cost basis ≤ 0.
+// Because netProfit is net of buy cost, PSA sourcing fee, marketplace fee, and
+// outbound shipping, revenue-netProfit is the derived all-in cost basis.
 func roiPct(revenue, netProfit int) float64 {
 	cost := revenue - netProfit
 	if cost <= 0 {

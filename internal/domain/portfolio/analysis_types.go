@@ -55,7 +55,7 @@ type PNLBlock struct {
 	SoldCount      int     `json:"soldCount"`
 	RevenueCents   int     `json:"revenueCents"`
 	NetProfitCents int     `json:"netProfitCents"`
-	ROIPct         float64 `json:"roiPct"` // netProfit/(revenue-netProfit)*100; 0 when cost basis is 0
+	ROIPct         float64 `json:"roiPct"` // netProfit/(revenue-netProfit)*100 (all-in cost basis); 0 when cost basis is 0
 }
 
 // WeeklyFill captures purchase volume for one ISO-week bucket within the trailing 8 weeks.
