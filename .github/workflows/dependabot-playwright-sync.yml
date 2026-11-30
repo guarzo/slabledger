@@ -1,0 +1,66 @@
+name: Dependabot Playwright sync
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: dependabot-playwright-sync-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  sync:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/npm_and_yarn/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Run only base-branch automation code against the immutable Dependabot head.
+      - name: Checkout trusted automation
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: automation
+          persist-credentials: false
+      - name: Checkout Dependabot head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+      - name: Sync Playwright image
+        id: sync
+        run: |
+          test "$(git -C pr rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          DOCKERFILE="$GITHUB_WORKSPACE/pr/Dockerfile.harvest" \
+          LOCKFILE="$GITHUB_WORKSPACE/pr/web/package-lock.json" \
+            ./automation/scripts/check-playwright-version.sh --sync
+          changed=$(git -C pr status --short)
+          if [ -z "$changed" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          test "$changed" = ' M Dockerfile.harvest'
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Commit sync
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          git -C pr config user.name github-actions[bot]
+          git -C pr config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git -C pr add Dockerfile.harvest
+          git -C pr commit -m 'deps: sync harvester Playwright image'
+      # Tom owns a fine-grained Contents-write DEPENDABOT_PLAYWRIGHT_SYNC_TOKEN secret; GITHUB_TOKEN cannot trigger checks.
+      - name: Push sync commit
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.DEPENDABOT_PLAYWRIGHT_SYNC_TOKEN }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          test -n "$GH_TOKEN"
+          case "$HEAD_REF" in dependabot/npm_and_yarn/*) ;; *) exit 1 ;; esac
+          trap 'gh auth logout --hostname github.com >/dev/null 2>&1 || true' EXIT
+          gh auth setup-git
+          git -C pr push origin "HEAD:$HEAD_REF"
