@@ -79,9 +79,9 @@ func computePNLByCampaign(data []inventory.PurchaseWithSale) map[string]inventor
 	return result
 }
 
-// ComputeHealthFromData mirrors GetPortfolioHealth but uses pre-loaded data
-// instead of N+1 GetCampaignPNL DB calls. If healthByCampaign is nil it is
-// computed from allData; pass a pre-computed map to share with suggestions.
+// ComputeHealthFromData computes snapshot health from pre-loaded data. Capital
+// totals match GetPortfolioHealth; snapshot realized ROI covers active campaigns.
+// A nil healthByCampaign is computed from allData.
 func ComputeHealthFromData(campaigns []inventory.Campaign, allData []inventory.PurchaseWithSale, healthByCampaign map[string]inventory.CampaignHealth) *inventory.PortfolioHealth {
 	pnlByCampaign := computePNLByCampaign(allData)
 	if healthByCampaign == nil {
@@ -91,11 +91,13 @@ func ComputeHealthFromData(campaigns []inventory.Campaign, allData []inventory.P
 
 	health := &inventory.PortfolioHealth{Campaigns: []inventory.CampaignHealth{}}
 
+	var activeCampaigns []inventory.Campaign
 	for _, c := range campaigns {
-		// External (Shopify-imported) campaign has no real cost basis, so its
-		// ROI/profit numbers are meaningless and would distort portfolio totals.
-		if c.ID == inventory.ExternalCampaignID {
+		if !inPortfolioHealth(c) {
 			continue
+		}
+		if c.Phase == inventory.PhaseActive {
+			activeCampaigns = append(activeCampaigns, c)
 		}
 		pnl := pnlByCampaign[c.ID]
 
@@ -167,7 +169,7 @@ func ComputeHealthFromData(campaigns []inventory.Campaign, allData []inventory.P
 	if health.TotalDeployed > 0 {
 		health.OverallROI = float64(health.TotalRecovered-health.TotalDeployed) / float64(health.TotalDeployed)
 	}
-	health.RealizedROI = computeRealizedROI(campaigns, allData, RealizedROISince)
+	health.RealizedROI = computeRealizedROI(activeCampaigns, allData, RealizedROISince)
 	health.RealizedROISince = RealizedROISince
 
 	return health
@@ -176,10 +178,6 @@ func ComputeHealthFromData(campaigns []inventory.Campaign, allData []inventory.P
 // GetSnapshot loads all shared data once and fans out to computation functions.
 func (s *service) GetSnapshot(ctx context.Context) (*PortfolioSnapshot, error) {
 	// Load shared data
-	activeCampaigns, err := s.campaigns.ListCampaigns(ctx, true)
-	if err != nil {
-		return nil, fmt.Errorf("list active campaigns: %w", err)
-	}
 	allCampaigns, err := s.campaigns.ListCampaigns(ctx, false)
 	if err != nil {
 		return nil, fmt.Errorf("list all campaigns: %w", err)
@@ -210,7 +208,7 @@ func (s *service) GetSnapshot(ctx context.Context) (*PortfolioSnapshot, error) {
 
 	// Health + Insights + Suggestions (share healthByCampaign)
 	healthByCampaign := computeChannelHealthByCampaign(allData)
-	health := ComputeHealthFromData(activeCampaigns, allData, healthByCampaign)
+	health := ComputeHealthFromData(allCampaigns, allData, healthByCampaign)
 
 	insights := inventory.ComputePortfolioInsights(allData, channelPNL, filterExternalCampaign(allCampaigns))
 	suggestions := GenerateSuggestions(ctx, insights, filterExternalCampaign(allCampaigns), healthByCampaign)

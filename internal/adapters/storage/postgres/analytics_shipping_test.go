@@ -17,8 +17,10 @@ func TestShippingPNL(t *testing.T) {
 	purchases := NewPurchaseStore(db.DB, logger)
 	sales := NewSaleStore(db.DB, logger)
 	const campaign = "shipping-pnl"
-	for _, id := range []string{campaign, inventory.ExternalCampaignID} {
-		_, err := db.ExecContext(ctx, `INSERT INTO campaigns (id, name, phase, created_at, updated_at) VALUES ($1, $1, 'active', NOW(), NOW())`, id)
+	for _, c := range []struct{ id, phase string }{
+		{campaign, "active"}, {"paused", "pending"}, {"archived", "closed"}, {inventory.ExternalCampaignID, "active"},
+	} {
+		_, err := db.ExecContext(ctx, `INSERT INTO campaigns (id, name, phase, created_at, updated_at) VALUES ($1, $1, $2, NOW(), NOW())`, c.id, c.phase)
 		require.NoError(t, err)
 	}
 	for _, row := range []struct {
@@ -31,6 +33,9 @@ func TestShippingPNL(t *testing.T) {
 		{campaign, "2026-08-01", inventory.SaleChannelEbay, 7000, 300, 600, 1100, inventory.ShippingCostEstimated},
 		{campaign, "2026-07-31", inventory.SaleChannelLocal, 5500, 0, 0, 500, inventory.ShippingCostNotApplicable},
 		{campaign: campaign}, // unsold inventory retains its cost basis
+		{"paused", "2026-08-02", inventory.SaleChannelEbay, 6000, 100, 600, 300, inventory.ShippingCostEstimated},
+		{campaign: "paused"},
+		{"archived", "2026-08-02", inventory.SaleChannelLocal, 5250, 0, 0, 250, inventory.ShippingCostNotApplicable},
 		{inventory.ExternalCampaignID, "2026-08-02", inventory.SaleChannelEbay, 9000, 100, 800, 3100, inventory.ShippingCostActual},
 	} {
 		p := makeTestPurchase()
@@ -55,11 +60,12 @@ func TestShippingPNL(t *testing.T) {
 		require.Equal(t, 1600.0/15000, pnl.ROI)
 	})
 	for _, tc := range []struct {
-		name string
-		load func() ([]inventory.ChannelPNL, error)
+		name                            string
+		load                            func() ([]inventory.ChannelPNL, error)
+		shipping, revenue, fees, profit int
 	}{
-		{"campaign channels", func() ([]inventory.ChannelPNL, error) { return analytics.GetPNLByChannel(ctx, campaign) }},
-		{"global channels", func() ([]inventory.ChannelPNL, error) { return analytics.GetGlobalPNLByChannel(ctx) }},
+		{"campaign channels", func() ([]inventory.ChannelPNL, error) { return analytics.GetPNLByChannel(ctx, campaign) }, 600, 7000, 300, 1100},
+		{"global channels", func() ([]inventory.ChannelPNL, error) { return analytics.GetGlobalPNLByChannel(ctx) }, 1200, 13000, 400, 1400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			channels, err := tc.load()
@@ -68,10 +74,10 @@ func TestShippingPNL(t *testing.T) {
 			// Ordered by profit; the external eBay sale must not enter either rollup.
 			ebay := channels[0]
 			require.Equal(t, inventory.SaleChannelEbay, ebay.Channel)
-			require.Equal(t, 600, ebay.ShippingCents)
-			require.Equal(t, 7000, ebay.RevenueCents)
-			require.Equal(t, 300, ebay.FeesCents)
-			require.Equal(t, 1100, ebay.NetProfitCents)
+			require.Equal(t, tc.shipping, ebay.ShippingCents)
+			require.Equal(t, tc.revenue, ebay.RevenueCents)
+			require.Equal(t, tc.fees, ebay.FeesCents)
+			require.Equal(t, tc.profit, ebay.NetProfitCents)
 			require.Zero(t, channels[1].ShippingCents)
 		})
 	}
@@ -82,20 +88,30 @@ func TestShippingPNL(t *testing.T) {
 		snapshot, err := svc.GetSnapshot(ctx)
 		require.NoError(t, err)
 		for _, tc := range []struct {
-			name   string
-			health *inventory.PortfolioHealth
-		}{{"live", live}, {"snapshot", snapshot.Health}} {
+			name        string
+			health      *inventory.PortfolioHealth
+			realizedROI float64
+		}{
+			// Realized ROI retains its own date and campaign scope: pending
+			// sales count for live ROI, but not for snapshot ROI.
+			{"live", live, 1400.0 / 10000}, {"snapshot", snapshot.Health, 1100.0 / 5000},
+		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h := tc.health
-				require.Len(t, h.Campaigns, 1)
-				// Without postage, recovery would be 12200 and risk 2800.
-				require.Equal(t, 11600, h.TotalRecovered)
-				require.Equal(t, 3400, h.TotalAtRisk)
-				require.Equal(t, 3400, h.Campaigns[0].CapitalAtRisk)
-				require.Equal(t, 1600.0/15000, h.Campaigns[0].ROI)
-				require.Equal(t, -3400.0/15000, h.OverallROI)
-				// Only the non-external sale on the inclusive cutoff qualifies.
-				require.Equal(t, 1100.0/5000, h.RealizedROI)
+				// Active: 11600 recovered, 3400 at risk. Paused: 5300 recovered,
+				// 4700 at risk. Neither closed nor external inventory counts.
+				require.Equal(t, 16900, h.TotalRecovered)
+				require.Equal(t, 8100, h.TotalAtRisk)
+				require.Equal(t, -8100.0/25000, h.OverallROI)
+				byID := map[string]inventory.CampaignHealth{}
+				for _, c := range h.Campaigns {
+					byID[c.CampaignID] = c
+				}
+				require.Len(t, byID, 2)
+				require.Equal(t, 3400, byID[campaign].CapitalAtRisk)
+				require.Equal(t, 4700, byID["paused"].CapitalAtRisk)
+				require.Equal(t, 1600.0/15000, byID[campaign].ROI)
+				require.Equal(t, tc.realizedROI, h.RealizedROI)
 			})
 		}
 	})

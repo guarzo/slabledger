@@ -47,6 +47,12 @@ func NewService(
 
 // --- Portfolio Health ---
 
+// Health includes paused campaigns that still hold capital, but not archived
+// campaigns or external imports without a real cost basis.
+func inPortfolioHealth(c inventory.Campaign) bool {
+	return c.Phase != inventory.PhaseClosed && c.ID != inventory.ExternalCampaignID
+}
+
 func campaignRecovery(pnl inventory.CampaignPNL) (recovered, atRisk int) {
 	recovered = pnl.TotalRevenueCents - pnl.TotalFeesCents - pnl.TotalShippingCents
 	if pnl.TotalUnsold > 0 {
@@ -56,12 +62,6 @@ func campaignRecovery(pnl inventory.CampaignPNL) (recovered, atRisk int) {
 }
 
 func (s *service) GetPortfolioHealth(ctx context.Context) (*inventory.PortfolioHealth, error) {
-	// Load all non-archived campaigns. Paused (pending) campaigns still hold
-	// deployed capital and historical sales — filtering to active-only zeros
-	// out the dashboard whenever every campaign is paused (e.g. the May 2026
-	// invoice-cadence pause). Archived campaigns are excluded from purchase
-	// data via WithExcludeArchived() so we mirror that on the campaign side
-	// by accepting both pending and active here.
 	allCampaigns, err := s.campaigns.ListCampaigns(ctx, false)
 	if err != nil {
 		return nil, fmt.Errorf("list campaigns: %w", err)
@@ -77,9 +77,7 @@ func (s *service) GetPortfolioHealth(ctx context.Context) (*inventory.PortfolioH
 
 	health := &inventory.PortfolioHealth{}
 	for _, c := range allCampaigns {
-		// External (Shopify-imported) campaign has no real cost basis, so its
-		// ROI/profit numbers are meaningless and would distort portfolio totals.
-		if c.ID == inventory.ExternalCampaignID {
+		if !inPortfolioHealth(c) {
 			continue
 		}
 		pnl, err := s.analytics.GetCampaignPNL(ctx, c.ID)
