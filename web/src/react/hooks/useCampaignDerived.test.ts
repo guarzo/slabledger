@@ -52,6 +52,8 @@ describe('computeTotalProfit', () => {
       salePriceCents: 0,
       saleChannel: 'ebay',
       saleFeeCents: 0,
+      shippingCostCents: 0,
+      shippingCostSource: 'estimated',
       daysToSell: 0,
       netProfitCents,
       createdAt: '2024-01-01T00:00:00Z',

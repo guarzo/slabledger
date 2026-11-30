@@ -38,7 +38,7 @@ func (ss *SaleStore) CreateSale(ctx context.Context, s *inventory.Sale) error {
 func (ss *SaleStore) createSale(ctx context.Context, s *inventory.Sale) error {
 	query := `
 		INSERT INTO campaign_sales (` + saleColumns + `)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38)
 	`
 	_, err := executor(ctx, ss.db).ExecContext(ctx, query,
 		s.ID, s.PurchaseID, string(s.SaleChannel), s.SalePriceCents,
@@ -51,6 +51,7 @@ func (ss *SaleStore) createSale(ctx context.Context, s *inventory.Sale) error {
 		s.SaleReason, s.CLValueAtSaleCents, s.ChannelFeePctAtSale,
 		s.TheirCompCents, s.PriceSource, s.CLValueAtSaleObservedAt, s.CLValueAtSaleSource,
 		s.DHIdempotencyKey, s.DHSaleID, s.DHSaleRecordedAt,
+		s.ShippingCostCents, s.ShippingCostSource,
 	)
 	if err != nil && isUniqueConstraintError(err) {
 		return inventory.ErrDuplicateSale

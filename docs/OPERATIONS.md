@@ -6,8 +6,10 @@ it probably belongs somewhere else.
 
 ## Rolling back a bad deploy
 
-If production is broken, you can usually roll back to a previous working
-release in under two minutes.
+**Check the applied schema before choosing an image.** Once migration 000053
+has applied, a pre-000053 image is not a supported startup target. Fix forward
+with an image that supports shipping-adjusted sale profits. The INSERT trigger
+is not an image rollback mechanism.
 
 ### 1. List recent releases
 
@@ -77,8 +79,8 @@ deploy of the original bad code.
 | Regression in a feature; rolling back means losing other fixes  | Case-by-case |
 | Performance degradation only                                    | Fix forward  |
 
-Default to **roll back first, investigate later**. The rollback takes a
-minute; diagnosing under pressure costs far more.
+Use the rollback actions above only when the target image supports the applied
+schema. Otherwise fix forward.
 
 ## Database migration caveat
 
@@ -86,7 +88,12 @@ minute; diagnosing under pressure costs far more.
 deploy ran a migration (added/renamed/dropped columns), the rolled-back
 app may crash because its code doesn't match the schema.
 
-Options when this happens:
+**Migration 000053 exception:** Do not run its down migration as part of an
+image rollback. It drops shipping costs and their sources and can lose actual
+label-cost allocations. Production database recovery requires Tom's separate
+approval; the normal recovery path is a compatible image on the existing schema.
+
+For other migrations, evaluate these options:
 
 - **Fix-forward migration (preferred):** write a new migration that
   brings the schema back to what the rolled-back code expects. New

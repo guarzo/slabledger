@@ -42,9 +42,11 @@ func (s *service) CreateSale(ctx context.Context, sa *Sale, campaign *Campaign, 
 		}
 	}
 
+	// The HTTP handler decodes directly into Sale; neither shipping field is client-owned.
+	sa.ShippingCostCents, sa.ShippingCostSource = ResolveShippingCost(sa.SaleChannel, sa.SalePriceCents, nil)
 	sa.NetProfitCents = CalculateNetProfit(
 		sa.SalePriceCents, purchase.BuyCostCents,
-		purchase.PSASourcingFeeCents, sa.SaleFeeCents,
+		purchase.PSASourcingFeeCents, sa.SaleFeeCents, sa.ShippingCostCents,
 	)
 
 	invoices, invErr := s.finance.ListInvoices(ctx)

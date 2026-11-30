@@ -388,7 +388,8 @@ func (s *service) CreateBulkSales(ctx context.Context, campaignID string, channe
 			}
 		}
 
-		sa.NetProfitCents = CalculateNetProfit(sa.SalePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, sa.SaleFeeCents)
+		sa.ShippingCostCents, sa.ShippingCostSource = ResolveShippingCost(sa.SaleChannel, sa.SalePriceCents, nil)
+		sa.NetProfitCents = CalculateNetProfit(sa.SalePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, sa.SaleFeeCents, sa.ShippingCostCents)
 		if err := FreezeSaleProvenance(sa, purchase, campaign, IsForcedLiquidation(sa.SaleChannel, sa.SaleDate, bulkInvoices)); err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, BulkSaleError{PurchaseID: item.PurchaseID, Error: err.Error()})

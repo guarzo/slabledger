@@ -67,6 +67,10 @@ func TestImportCertSales_HappyPathWithRounding(t *testing.T) {
 	if got := byCert["17979513"].SalePriceCents; got != 3601 {
 		t.Errorf("salePriceCents for 17979513: got %d, want 3601 (rounded)", got)
 	}
+	m := byCert["05442200"]
+	if m.ShippingCostCents != 600 || m.ShippingCostSource != inventory.ShippingCostEstimated || m.NetProfitCents != -4420 {
+		t.Errorf("preview shipping/profit = %d/%q/%d, want 600/estimated/-4420", m.ShippingCostCents, m.ShippingCostSource, m.NetProfitCents)
+	}
 	wantTotal := 7200 + 3601
 	if result.ComputedTotalCents != wantTotal {
 		t.Errorf("computedTotalCents: got %d, want %d", result.ComputedTotalCents, wantTotal)

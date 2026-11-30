@@ -92,9 +92,6 @@ func (m *InMemoryCampaignStore) GetAllPurchasesWithSales(ctx context.Context, op
 	var result []inventory.PurchaseWithSale
 	for _, id := range ids {
 		p := m.Purchases[id]
-		if f.SinceDate != "" && p.PurchaseDate < f.SinceDate {
-			continue
-		}
 		if f.ExcludeArchived {
 			if c, ok := m.Campaigns[p.CampaignID]; ok && c.Phase == inventory.PhaseClosed {
 				continue
@@ -106,6 +103,9 @@ func (m *InMemoryCampaignStore) GetAllPurchasesWithSales(ctx context.Context, op
 				pws.Sale = s
 				break
 			}
+		}
+		if p.PurchaseDate < f.SinceDate && (pws.Sale == nil || pws.Sale.SaleDate < f.SinceDate) {
+			continue
 		}
 		result = append(result, pws)
 	}

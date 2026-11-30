@@ -10,6 +10,7 @@ export interface CampaignPNL {
   totalSpendCents: number;
   totalRevenueCents: number;
   totalFeesCents: number;
+  totalShippingCents: number;
   netProfitCents: number;
   roi: number;
   avgDaysToSell: number;
@@ -24,6 +25,7 @@ export interface ChannelPNL {
   saleCount: number;
   revenueCents: number;
   feesCents: number;
+  shippingCents: number;
   netProfitCents: number;
   avgDaysToSell: number;
 }

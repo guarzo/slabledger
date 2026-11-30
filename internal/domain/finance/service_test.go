@@ -610,3 +610,50 @@ func TestFinanceService_UpdateCashflowConfig(t *testing.T) {
 		})
 	}
 }
+
+// --- ComputeCapitalSummary gross recovery velocity and no-data/zero semantics ---
+
+func TestComputeCapitalSummary_GrossVelocityAndNoDataBehavior(t *testing.T) {
+	// Nil raw data returns the sentinel no-data weeks-to-cover and stable/OK defaults.
+	nilSummary := inventory.ComputeCapitalSummary(nil)
+	if nilSummary.WeeksToCover != inventory.WeeksToCoverNoData || nilSummary.RecoveryTrend != inventory.TrendStable || nilSummary.AlertLevel != inventory.AlertOK {
+		t.Fatalf("nil raw summary = %+v, want WeeksToCover=99, Trend=stable, Alert=ok", nilSummary)
+	}
+
+	// Zero 30d recovery with zero prior recovery keeps WeeksToCoverNoData (99),
+	// stable trend, and uses fallback outstanding-amount alert thresholds.
+	zeroSummary := inventory.ComputeCapitalSummary(&inventory.CapitalRawData{
+		OutstandingCents:          600000, // > $5K warning fallback, <= $10K critical fallback
+		RecoveryRate30dCents:      0,
+		RecoveryRate30dPriorCents: 0,
+	})
+	if zeroSummary.WeeksToCover != inventory.WeeksToCoverNoData {
+		t.Errorf("zero recovery WeeksToCover = %v, want %v", zeroSummary.WeeksToCover, inventory.WeeksToCoverNoData)
+	}
+	if zeroSummary.RecoveryTrend != inventory.TrendStable {
+		t.Errorf("zero recovery RecoveryTrend = %q, want %q", zeroSummary.RecoveryTrend, inventory.TrendStable)
+	}
+	if zeroSummary.AlertLevel != inventory.AlertWarning {
+		t.Errorf("zero recovery AlertLevel = %q, want %q", zeroSummary.AlertLevel, inventory.AlertWarning)
+	}
+
+	// Gross 30d recovery velocity passes through unchanged (no fee or shipping subtraction)
+	// and drives WeeksToCover = outstanding / (gross30d / 4.3).
+	grossSummary := inventory.ComputeCapitalSummary(&inventory.CapitalRawData{
+		OutstandingCents:          43000,
+		RecoveryRate30dCents:      21500, // gross sale revenue -> 5000/week -> 8.6 weeks
+		RecoveryRate30dPriorCents: 0,
+	})
+	if grossSummary.RecoveryRate30dCents != 21500 || grossSummary.RecoveryRate30dPriorCents != 0 {
+		t.Errorf("gross rates = (%d, %d), want (21500, 0)", grossSummary.RecoveryRate30dCents, grossSummary.RecoveryRate30dPriorCents)
+	}
+	if grossSummary.WeeksToCover != 8.6 {
+		t.Errorf("gross WeeksToCover = %v, want 8.6", grossSummary.WeeksToCover)
+	}
+	if grossSummary.RecoveryTrend != inventory.TrendImproving {
+		t.Errorf("gross RecoveryTrend = %q, want %q", grossSummary.RecoveryTrend, inventory.TrendImproving)
+	}
+	if grossSummary.AlertLevel != inventory.AlertWarning {
+		t.Errorf("gross AlertLevel = %q, want %q", grossSummary.AlertLevel, inventory.AlertWarning)
+	}
+}

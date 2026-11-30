@@ -2,6 +2,7 @@ package inventory_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -267,6 +268,12 @@ func TestCreateBulkSales_FreezesProvenance(t *testing.T) {
 	}
 
 	discretionarySale := findSaleByPurchaseID(t, repo, c.ID, p.ID)
+	if discretionarySale.ShippingCostCents != 600 || discretionarySale.ShippingCostSource != inventory.ShippingCostEstimated {
+		t.Errorf("stored bulk shipping = %d/%q, want 600/estimated", discretionarySale.ShippingCostCents, discretionarySale.ShippingCostSource)
+	}
+	if discretionarySale.NetProfitCents != -32600 { // 20000 sale - 50000 purchase - 2000 fee - 600 shipping
+		t.Errorf("stored bulk net profit = %d, want -32600", discretionarySale.NetProfitCents)
+	}
 	if discretionarySale.SaleReason != inventory.SaleReasonDiscretionary {
 		t.Errorf("SaleReason = %q, want %q", discretionarySale.SaleReason, inventory.SaleReasonDiscretionary)
 	}
@@ -489,6 +496,33 @@ func seedSaleFixture(t *testing.T, svc inventory.Service, repo *mocks.InMemoryCa
 		t.Fatalf("setup purchase: %v", err)
 	}
 	return c, p
+}
+
+func TestService_CreateSale_OverwritesForgedShipping(t *testing.T) {
+	repo := mocks.NewInMemoryCampaignStore()
+	svc := inventory.NewService(repo, repo, repo, repo, repo, repo, repo, withTestIDGen())
+	ctx := context.Background()
+	c, p := seedSaleFixture(t, svc, repo)
+	c.EbayFeePct = 0.1
+
+	var sale inventory.Sale
+	err := json.Unmarshal([]byte(`{"purchaseId":"purchase-1","saleChannel":"ebay","salePriceCents":20000,"saleDate":"2026-07-01","shippingCostCents":0,"shippingCostSource":"actual"}`), &sale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CreateSale(ctx, &sale, c, p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetSaleByPurchaseID(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NetProfitCents != 17400 {
+		t.Errorf("stored profit = %d, want 17400 after fee and shipping", got.NetProfitCents)
+	}
+	if got.ShippingCostCents != 600 || got.ShippingCostSource != inventory.ShippingCostEstimated {
+		t.Errorf("stored shipping = %d/%q, want 600/estimated", got.ShippingCostCents, got.ShippingCostSource)
+	}
 }
 
 func TestService_CreateSale_MintsIdempotencyKeyBeforeDHCall(t *testing.T) {

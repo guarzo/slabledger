@@ -132,9 +132,9 @@ func TestService_CreateSale_ComputesFieldsEbay(t *testing.T) {
 		t.Errorf("SaleFeeCents = %d, want 9263", s.SaleFeeCents)
 	}
 
-	// Check net profit: 75000 - 50000 - 300 - 9263 = 15437
-	if s.NetProfitCents != 15437 {
-		t.Errorf("NetProfitCents = %d, want 15437", s.NetProfitCents)
+	// Check net profit: 75000 - 50000 - 300 - 9263 - 1600 = 13837
+	if s.NetProfitCents != 13837 {
+		t.Errorf("NetProfitCents = %d, want 13837", s.NetProfitCents)
 	}
 }
 

@@ -12,7 +12,8 @@ it('confirms the matched order identity, own price and date rather than the retu
   vi.spyOn(api, 'importOrdersSales').mockResolvedValue({
     matched: [{ orderId: 'ext-99999', certNumber: '162787413', productTitle: 'Spheal', cardName: 'Spheal',
       saleChannel: 'ebay', saleDate: '2026-02-07', salePriceCents: 27273, saleFeeCents: 0,
-      purchaseId: 'p1', campaignId: 'c1', buyCostCents: 1000, netProfitCents: 26273 }],
+      shippingCostCents: 1600, shippingCostSource: 'estimated',
+      purchaseId: 'p1', campaignId: 'c1', buyCostCents: 1000, netProfitCents: 24673 }],
     skipped: [{ orderId: 'ext-848', certNumber: '162787413', productTitle: 'Spheal', reason: 'returned_order' }],
     alreadySold: [], notFound: [],
   });

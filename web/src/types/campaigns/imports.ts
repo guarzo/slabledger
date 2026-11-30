@@ -2,7 +2,7 @@
  * Import/export related campaign types
  */
 
-import type { SaleChannel } from './core';
+import type { SaleChannel, ShippingCostSource } from './core';
 import type { MarketSnapshot } from './market';
 
 /** Shared error shape for import results. */
@@ -143,6 +143,8 @@ export interface OrdersImportMatch {
   saleDate: string;
   salePriceCents: number;
   saleFeeCents: number;
+  shippingCostCents: number;
+  shippingCostSource: ShippingCostSource;
   purchaseId: string;
   campaignId: string;
   cardName: string;

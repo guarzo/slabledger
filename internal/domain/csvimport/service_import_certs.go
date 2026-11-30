@@ -90,19 +90,22 @@ func (s *service) ImportCertSales(ctx context.Context, req CertSaleImportRequest
 		}
 
 		saleFeeCents := inventory.CalculateSaleFee(req.SaleChannel, salePriceCents, campaign)
-		netProfit := inventory.CalculateNetProfit(salePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, saleFeeCents)
+		shippingCostCents, shippingCostSource := inventory.ResolveShippingCost(req.SaleChannel, salePriceCents, nil)
+		netProfit := inventory.CalculateNetProfit(salePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, saleFeeCents, shippingCostCents)
 
 		result.Matched = append(result.Matched, CertSaleMatch{
-			CertNumber:     item.CertNumber,
-			PurchaseID:     purchase.ID,
-			CampaignID:     purchase.CampaignID,
-			CardName:       purchase.CardName,
-			TheirCompCents: item.TheirCompCents,
-			SalePriceCents: salePriceCents,
-			SaleFeeCents:   saleFeeCents,
-			CLValueCents:   purchase.CLValueCents,
-			BuyCostCents:   purchase.BuyCostCents,
-			NetProfitCents: netProfit,
+			CertNumber:         item.CertNumber,
+			PurchaseID:         purchase.ID,
+			CampaignID:         purchase.CampaignID,
+			CardName:           purchase.CardName,
+			TheirCompCents:     item.TheirCompCents,
+			SalePriceCents:     salePriceCents,
+			SaleFeeCents:       saleFeeCents,
+			CLValueCents:       purchase.CLValueCents,
+			BuyCostCents:       purchase.BuyCostCents,
+			ShippingCostCents:  shippingCostCents,
+			ShippingCostSource: shippingCostSource,
+			NetProfitCents:     netProfit,
 		})
 		result.ComputedTotalCents += salePriceCents
 	}
