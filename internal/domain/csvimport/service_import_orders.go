@@ -95,7 +95,8 @@ func (s *service) ImportOrdersSales(ctx context.Context, rows []OrdersExportRow)
 		}
 
 		saleFeeCents := inventory.CalculateSaleFee(r.SalesChannel, salePriceCents, campaign)
-		netProfit := inventory.CalculateNetProfit(salePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, saleFeeCents)
+		shippingCostCents, shippingCostSource := inventory.ResolveShippingCost(r.SalesChannel, salePriceCents, nil)
+		netProfit := inventory.CalculateNetProfit(salePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, saleFeeCents, shippingCostCents)
 
 		result.Matched = append(result.Matched, OrdersImportMatch{
 			OrderID:              r.OrderNumber,
@@ -109,6 +110,8 @@ func (s *service) ImportOrdersSales(ctx context.Context, rows []OrdersExportRow)
 			CampaignID:           purchase.CampaignID,
 			CardName:             purchase.CardName,
 			BuyCostCents:         purchase.BuyCostCents,
+			ShippingCostCents:    shippingCostCents,
+			ShippingCostSource:   shippingCostSource,
 			NetProfitCents:       netProfit,
 			CampaignLookupFailed: campaignLookupFailed,
 		})
@@ -206,7 +209,8 @@ func (s *service) ConfirmOrdersSales(ctx context.Context, items []OrdersConfirmI
 			}
 		}
 
-		sa.NetProfitCents = inventory.CalculateNetProfit(sa.SalePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, sa.SaleFeeCents)
+		sa.ShippingCostCents, sa.ShippingCostSource = inventory.ResolveShippingCost(sa.SaleChannel, sa.SalePriceCents, nil)
+		sa.NetProfitCents = inventory.CalculateNetProfit(sa.SalePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, sa.SaleFeeCents, sa.ShippingCostCents)
 		if err := inventory.FreezeSaleProvenance(sa, purchase, campaign, inventory.IsForcedLiquidation(sa.SaleChannel, sa.SaleDate, invoices)); err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, inventory.BulkSaleError{PurchaseID: item.PurchaseID, Error: err.Error()})

@@ -114,7 +114,8 @@ func (s *service) ImportEbayOrdersSales(ctx context.Context, rows []EbayOrderRow
 		}
 
 		saleFeeCents := inventory.CalculateSaleFee(inventory.SaleChannelEbay, r.SalePriceCents, campaign)
-		netProfit := inventory.CalculateNetProfit(r.SalePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, saleFeeCents)
+		shippingCostCents, shippingCostSource := inventory.ResolveShippingCost(inventory.SaleChannelEbay, r.SalePriceCents, nil)
+		netProfit := inventory.CalculateNetProfit(r.SalePriceCents, purchase.BuyCostCents, purchase.PSASourcingFeeCents, saleFeeCents, shippingCostCents)
 
 		result.Matched = append(result.Matched, OrdersImportMatch{
 			CertNumber:           purchase.CertNumber,
@@ -127,6 +128,8 @@ func (s *service) ImportEbayOrdersSales(ctx context.Context, rows []EbayOrderRow
 			CampaignID:           purchase.CampaignID,
 			CardName:             purchase.CardName,
 			BuyCostCents:         purchase.BuyCostCents,
+			ShippingCostCents:    shippingCostCents,
+			ShippingCostSource:   shippingCostSource,
 			NetProfitCents:       netProfit,
 			CampaignLookupFailed: campaignLookupFailed,
 		})

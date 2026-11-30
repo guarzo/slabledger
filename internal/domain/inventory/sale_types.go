@@ -4,16 +4,18 @@ import "time"
 
 // Sale represents the sale of a purchased card.
 type Sale struct {
-	ID             string      `json:"id"`
-	PurchaseID     string      `json:"purchaseId"` // FK to Purchase (unique — one sale per purchase)
-	SaleChannel    SaleChannel `json:"saleChannel"`
-	SalePriceCents int         `json:"salePriceCents"`
-	SaleFeeCents   int         `json:"saleFeeCents"`   // Marketplace fees in cents
-	SaleDate       string      `json:"saleDate"`       // YYYY-MM-DD
-	DaysToSell     int         `json:"daysToSell"`     // Computed: saleDate - purchaseDate
-	NetProfitCents int         `json:"netProfitCents"` // Computed: salePrice - buyCost - sourcingFee - saleFee
-	CreatedAt      time.Time   `json:"createdAt"`
-	UpdatedAt      time.Time   `json:"updatedAt"`
+	ID                 string             `json:"id"`
+	PurchaseID         string             `json:"purchaseId"` // FK to Purchase (unique — one sale per purchase)
+	SaleChannel        SaleChannel        `json:"saleChannel"`
+	SalePriceCents     int                `json:"salePriceCents"`
+	SaleFeeCents       int                `json:"saleFeeCents"` // Marketplace fees in cents
+	ShippingCostCents  int                `json:"shippingCostCents"`
+	ShippingCostSource ShippingCostSource `json:"shippingCostSource"`
+	SaleDate           string             `json:"saleDate"`       // YYYY-MM-DD
+	DaysToSell         int                `json:"daysToSell"`     // Computed: saleDate - purchaseDate
+	NetProfitCents     int                `json:"netProfitCents"` // Computed: salePrice - buyCost - sourcingFee - saleFee - shippingCost
+	CreatedAt          time.Time          `json:"createdAt"`
+	UpdatedAt          time.Time          `json:"updatedAt"`
 	// DoubleHolo v2 order tracking
 	OrderID string `json:"orderId,omitempty"` // DH order_id for idempotency
 

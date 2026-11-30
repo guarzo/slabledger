@@ -39,9 +39,8 @@ func CalculateSaleFee(channel SaleChannel, salePriceCents int, campaign *Campaig
 }
 
 // CalculateNetProfit computes net profit for a sale.
-// netProfit = salePrice - buyCost - sourcingFee - saleFee
-func CalculateNetProfit(salePriceCents, buyCostCents, sourcingFeeCents, saleFeeCents int) int {
-	return salePriceCents - buyCostCents - sourcingFeeCents - saleFeeCents
+func CalculateNetProfit(salePriceCents, buyCostCents, sourcingFeeCents, saleFeeCents, shippingCostCents int) int {
+	return salePriceCents - buyCostCents - sourcingFeeCents - saleFeeCents - shippingCostCents
 }
 
 // NormalizeChannel maps legacy channel values to the three active channels.

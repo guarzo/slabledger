@@ -16,6 +16,7 @@ import (
 // length, or every Scan silently reads the wrong field into the wrong column.
 func TestSaleColumnsMatchScanDests(t *testing.T) {
 	cols := strings.Split(saleColumns, ",")
+	require.Len(t, cols, 38)
 	dests := saleScanDests(&saleNulls{})
 	require.Len(t, dests, len(cols), "saleScanDests must have one destination per saleColumns entry")
 }
@@ -39,6 +40,22 @@ func TestSaleColumnsAliasedIsDerived(t *testing.T) {
 // two inventory.Sale values to be equal. A column added to one list but not the
 // other fails here.
 func TestSaleLoadsIdenticallyThroughBothPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cost   int
+		source inventory.ShippingCostSource
+	}{
+		{"estimated", 600, inventory.ShippingCostEstimated},
+		{"actual zero", 0, inventory.ShippingCostActual},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkSaleScanParity(t, tc.cost, tc.source)
+		})
+	}
+}
+
+func checkSaleScanParity(t *testing.T, cost int, source inventory.ShippingCostSource) {
+	t.Helper()
 	db := setupTestDB(t)
 	logger := mocks.NewMockLogger()
 	ps := NewPurchaseStore(db.DB, logger)
@@ -63,6 +80,9 @@ func TestSaleLoadsIdenticallyThroughBothPaths(t *testing.T) {
 	sale := makeTestSale(p.ID)
 	sale.SaleChannel = inventory.SaleChannelEbay
 	sale.SaleFeeCents = 780
+	sale.ShippingCostCents = cost
+	sale.ShippingCostSource = source
+	sale.NetProfitCents = 220 - cost // 6000 sale - 5000 purchase - 780 fee - shipping
 	sale.LastSoldCents = 5500
 	sale.LowestListCents = 5200
 	sale.ConservativeCents = 4900
@@ -77,7 +97,7 @@ func TestSaleLoadsIdenticallyThroughBothPaths(t *testing.T) {
 	sale.DaysListed = 41
 	sale.SoldAtAskingPrice = true
 	sale.WasCracked = true
-	sale.OrderID = "order-both-paths"
+	sale.OrderID = "order-both-paths-" + p.ID
 	sale.ForcedLiquidation = true
 	sale.SaleReason = "invoice_pressure"
 	sale.CLValueAtSaleCents = 6100
@@ -102,5 +122,8 @@ func TestSaleLoadsIdenticallyThroughBothPaths(t *testing.T) {
 		}
 	}
 	require.NotNil(t, joined, "JOIN path returned no sale for the seeded purchase")
+	require.Equal(t, cost, direct.ShippingCostCents)
+	require.Equal(t, source, direct.ShippingCostSource)
+	require.Equal(t, sale.NetProfitCents, direct.NetProfitCents, "shipping must be deducted exactly once")
 	require.Equal(t, *direct, *joined, "the direct and JOIN read paths must agree")
 }

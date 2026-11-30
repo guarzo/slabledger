@@ -97,9 +97,12 @@ func TestImportOrdersSales(t *testing.T) {
 	if m.SaleFeeCents != 2470 {
 		t.Errorf("matched saleFeeCents: got %d, want 2470", m.SaleFeeCents)
 	}
-	// Net: 20000 - 10000 - 300 - 2470 = 7230
-	if m.NetProfitCents != 7230 {
-		t.Errorf("matched netProfit: got %d, want 7230", m.NetProfitCents)
+	if m.ShippingCostCents != 600 || m.ShippingCostSource != inventory.ShippingCostEstimated {
+		t.Errorf("matched shipping: got %d/%q, want 600/estimated", m.ShippingCostCents, m.ShippingCostSource)
+	}
+	// Net: 20000 - 10000 - 300 - 2470 - 600 = 6630
+	if m.NetProfitCents != 6630 {
+		t.Errorf("matched netProfit: got %d, want 6630", m.NetProfitCents)
 	}
 
 	// 1 already sold (cert 333333)
@@ -116,6 +119,26 @@ func TestImportOrdersSales(t *testing.T) {
 	}
 	if result.NotFound[0].CertNumber != "999999" {
 		t.Errorf("notFound cert: got %q, want 999999", result.NotFound[0].CertNumber)
+	}
+}
+
+func TestImportEbayOrdersSales_PreviewsShipping(t *testing.T) {
+	repo := mocks.NewInMemoryCampaignStore()
+	seedCertSalePurchases(repo)
+	repo.Purchases["purch-1"].Grader = "PSA"
+	svc := newOrdersImportService(repo, func() string { return "gen-id" })
+	defer svc.Close()
+
+	result, err := svc.ImportEbayOrdersSales(context.Background(), []csvimport.EbayOrderRow{{CertNumber: "05442200", SalePriceCents: 21000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Matched) != 1 {
+		t.Fatalf("matched %d rows, want 1", len(result.Matched))
+	}
+	m := result.Matched[0]
+	if m.ShippingCostCents != 1600 || m.ShippingCostSource != inventory.ShippingCostEstimated || m.NetProfitCents != 7000 {
+		t.Errorf("preview shipping/profit = %d/%q/%d, want 1600/estimated/7000", m.ShippingCostCents, m.ShippingCostSource, m.NetProfitCents)
 	}
 }
 
@@ -161,8 +184,12 @@ func TestConfirmOrdersSales(t *testing.T) {
 	}
 
 	// Verify the sale was actually created
-	if _, exists := repo.Sales["sale-1"]; !exists {
-		t.Error("expected sale-1 to exist in repo")
+	s := repo.Sales["sale-1"]
+	if s == nil {
+		t.Fatal("expected sale-1 to exist in repo")
+	}
+	if s.NetProfitCents != 6630 || s.ShippingCostCents != 600 || s.ShippingCostSource != inventory.ShippingCostEstimated {
+		t.Errorf("confirmed profit/shipping = %d/%d/%q, want 6630/600/estimated", s.NetProfitCents, s.ShippingCostCents, s.ShippingCostSource)
 	}
 }
 

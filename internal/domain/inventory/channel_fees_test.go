@@ -96,8 +96,8 @@ func TestCalculateSaleFee_DefaultEbayPct(t *testing.T) {
 }
 
 func TestCalculateNetProfit(t *testing.T) {
-	net := CalculateNetProfit(75000, 50000, 300, 9263)
-	want := 75000 - 50000 - 300 - 9263
+	net := CalculateNetProfit(75000, 50000, 300, 9263, 1600)
+	want := 75000 - 50000 - 300 - 9263 - 1600
 	if net != want {
 		t.Errorf("CalculateNetProfit = %d, want %d", net, want)
 	}

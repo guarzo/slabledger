@@ -70,7 +70,7 @@ const saleColumns = `id, purchase_id, sale_channel, sale_price_cents, sale_fee_c
 	original_list_price_cents, price_reductions, days_listed, sold_at_asking_price,
 	was_cracked, order_id, forced_liquidation, sale_reason, cl_value_at_sale_cents, channel_fee_pct_at_sale,
 	their_comp_cents, price_source, cl_value_at_sale_observed_at, cl_value_at_sale_source,
-	dh_idempotency_key, dh_sale_id, dh_sale_recorded_at`
+	dh_idempotency_key, dh_sale_id, dh_sale_recorded_at, shipping_cost_cents, shipping_cost_source`
 
 // saleColumnsAliased is saleColumns with the "s." table alias, for LEFT JOIN
 // queries. Derived rather than hand-maintained: the two lists had drifted by six
@@ -136,6 +136,8 @@ type saleNulls struct {
 	dhIdempotencyKey        sql.NullString
 	dhSaleID                sql.NullString
 	dhSaleRecordedAt        sql.NullTime
+	shippingCostCents       sql.NullInt64
+	shippingCostSource      sql.NullString
 }
 
 // saleScanDests returns the ordered scan destinations for a Sale.
@@ -152,6 +154,7 @@ func saleScanDests(n *saleNulls) []any {
 		&n.theirCompCents, &n.priceSource,
 		&n.clValueAtSaleObservedAt, &n.clValueAtSaleSource,
 		&n.dhIdempotencyKey, &n.dhSaleID, &n.dhSaleRecordedAt,
+		&n.shippingCostCents, &n.shippingCostSource,
 	}
 }
 
@@ -185,6 +188,8 @@ func (n *saleNulls) sale() inventory.Sale {
 		CLValueAtSaleSource:     n.clValueAtSaleSource.String,
 		DHIdempotencyKey:        n.dhIdempotencyKey.String,
 		DHSaleID:                n.dhSaleID.String,
+		ShippingCostCents:       int(n.shippingCostCents.Int64),
+		ShippingCostSource:      inventory.ShippingCostSource(n.shippingCostSource.String),
 	}
 	s.LastSoldCents = int(n.lastSoldCents.Int64)
 	s.LowestListCents = int(n.lowestListCents.Int64)
