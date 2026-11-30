@@ -482,7 +482,9 @@ Sale records for purchased cards (one per purchase, enforced by UNIQUE).
 | `sale_fee_cents` | INTEGER | NOT NULL DEFAULT 0 | Platform fees |
 | `sale_date` | TEXT | NOT NULL | ISO date |
 | `days_to_sell` | INTEGER | NOT NULL DEFAULT 0 | Days from purchase to sale |
-| `net_profit_cents` | INTEGER | NOT NULL DEFAULT 0 | |
+| `net_profit_cents` | INTEGER | NOT NULL DEFAULT 0 | Net profit after shipping; migration 000053 subtracts only the derived shipping cost from legacy stored profit rather than recomputing mutable inputs |
+| `shipping_cost_cents` | BIGINT | NOT NULL DEFAULT 0, CHECK >= 0 | Shipping included in `net_profit_cents`; added migration 000053 |
+| `shipping_cost_source` | TEXT | NOT NULL DEFAULT '', CHECK IN ('actual', 'estimated', 'not_applicable') | Cost provenance. The empty default is consumed by the compatibility trigger and is not a valid stored value; added migration 000053 |
 | `last_sold_cents` | INTEGER | DEFAULT 0 | Market snapshot at time of sale |
 | `lowest_list_cents` | INTEGER | DEFAULT 0 | |
 | `conservative_cents` | INTEGER | DEFAULT 0 | |
@@ -522,6 +524,16 @@ keeps it in sync with `sale_reason` (`forced_liquidation = (sale_reason =
 'invoice_pressure')`). The trigger exists primarily so a legacy-shaped INSERT
 (no `sale_reason`, e.g. from a rolled-back previous image) still gets a
 non-empty reason rather than silently falling out of reason-based analysis.
+
+**Trigger:** `campaign_sales_derive_shipping_cost_trg` (BEFORE INSERT, added
+migration 000053) — supports the previous application image, which omits the
+shipping columns. When `shipping_cost_source` is empty, exact raw channels
+`inperson`, `local`, `gamestop`, and `cardshow` receive zero cost with
+`not_applicable`; every other channel receives an `estimated` 600 cents plus
+1,000 cents only when `sale_price_cents > 20000`. The trigger subtracts that
+cost from the old-shaped INSERT's `net_profit_cents` exactly once. Explicit
+source/cost values are left unchanged because new-shaped writers have already
+included shipping in profit.
 
 ---
 
