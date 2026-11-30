@@ -153,10 +153,27 @@ jobs:
           start_epoch=$(cat "$RUNNER_TEMP/harvest-start-epoch.txt")
 
           deadline=$(( start_epoch + 300 ))
+          check_snapshot() {
+            body=$1
+            fetched=$(jq -r '.snapshotFetchedAt // empty' <<<"$body")
+            if [ -n "$fetched" ] && fetched_epoch=$(date -u -d "$fetched" +%s 2>/dev/null); then
+              [ "$fetched_epoch" -gt "$before_epoch" ] && \
+                [ "$fetched_epoch" -ge "$start_epoch" ] && \
+                [ "$fetched_epoch" -le "$deadline" ]
+            else
+              return 1
+            fi
+          }
+
           while :; do
             now=$(date -u +%s)
             remaining=$(( deadline - now ))
             if [ "$remaining" -le 0 ]; then
+              if body=$(curl -sS --fail-with-body --max-time 15 \
+                -H "Authorization: Bearer $PSA_API_TOKEN" "$PSA_STATUS_URL") && check_snapshot "$body"; then
+                echo "snapshotFetchedAt advanced at the five-minute boundary"
+                exit 0
+              fi
               break
             fi
             sleep_for=15
@@ -171,16 +188,9 @@ jobs:
               break
             fi
             if body=$(curl -sS --fail-with-body --max-time "$remaining" \
-              -H "Authorization: Bearer $PSA_API_TOKEN" "$PSA_STATUS_URL"); then
-              fetched=$(jq -r '.snapshotFetchedAt // empty' <<<"$body")
-              if [ -n "$fetched" ] && fetched_epoch=$(date -u -d "$fetched" +%s 2>/dev/null); then
-                if [ "$fetched_epoch" -gt "$before_epoch" ] && \
-                   [ "$fetched_epoch" -ge "$start_epoch" ] && \
-                   [ "$fetched_epoch" -le "$deadline" ]; then
-                  echo "snapshotFetchedAt advanced near the repaired start: $before -> $fetched"
-                  exit 0
-                fi
-              fi
+              -H "Authorization: Bearer $PSA_API_TOKEN" "$PSA_STATUS_URL") && check_snapshot "$body"; then
+              echo "snapshotFetchedAt advanced near the repaired start: $before -> $fetched"
+              exit 0
             fi
           done
 

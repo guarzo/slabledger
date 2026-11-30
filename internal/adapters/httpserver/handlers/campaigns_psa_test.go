@@ -358,7 +358,7 @@ func TestHandlePSAPublish_TracksAndCancelsTrigger(t *testing.T) {
 	select {
 	case <-waited:
 		t.Fatal("WaitBackground returned before trigger exited")
-	default:
+	case <-time.After(25 * time.Millisecond):
 	}
 	cancel()
 	<-cancelled

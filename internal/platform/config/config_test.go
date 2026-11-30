@@ -445,6 +445,9 @@ func TestPSAPortalEnabled(t *testing.T) {
 }
 
 func TestPSAHarvestFlyToken(t *testing.T) {
+	t.Setenv("PSA_PORTAL_EMAIL", "")
+	t.Setenv("PSA_PORTAL_PASSWORD", "")
+	t.Setenv("PSA_PORTAL_ENABLED", "")
 	tests := []struct {
 		name string
 		env  string
