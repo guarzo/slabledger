@@ -338,6 +338,60 @@ func TestDrainPushQueue_NoDataEditStopsBeforeLaterRows(t *testing.T) {
 	}
 }
 
+func TestDrainPushQueue_NoDataCreatePreflightStopsBeforeLaterRows(t *testing.T) {
+	first := signRow(t, psacampaign.PushRow{
+		ID: "row-create", Operation: psacampaign.OpCreate, InternalCampaignID: "campaign-1",
+		Status: psacampaign.PushApproved,
+		Diff: psacampaign.ProposedDiff{Create: &psacampaign.CampaignFormData{
+			CampaignName: "New", CampaignType: "CATEGORY", Category: "POKEMON",
+		}},
+	}, testSigner(t))
+	second := signRow(t, psacampaign.PushRow{
+		ID: "row-update", PSACampaignID: "11111111-2222-3333-4444-555555555555",
+		Status: psacampaign.PushApproved,
+		Diff: psacampaign.ProposedDiff{Changes: []psacampaign.FieldChange{{
+			Field: "bidPercentage", Old: "70", New: "80",
+		}}},
+	}, testSigner(t))
+
+	ff := &fakeFetcher{routes: map[string]string{
+		"/campaigns/__data.json": `{"type":"redirect","location":"/signin","nodes":[{"type":"skip"}]}`,
+	}}
+	c := New(ff, Config{})
+	var claimed, marked []string
+	statuses := make(map[string]psacampaign.PushStatus)
+	q := &mocks.PushQueueStoreMock{
+		ListByStatusFn: func(context.Context, psacampaign.PushStatus) ([]psacampaign.PushRow, error) {
+			return []psacampaign.PushRow{first, second}, nil
+		},
+		ClaimFn: func(_ context.Context, id string) (bool, error) {
+			claimed = append(claimed, id)
+			return true, nil
+		},
+		MarkResultFn: func(_ context.Context, id string, status psacampaign.PushStatus, _, _ string) error {
+			marked = append(marked, id)
+			statuses[id] = status
+			return nil
+		},
+	}
+
+	pushed, failed := DrainPushQueue(
+		context.Background(), c, q, nil, testSigner(t), observability.NewNoopLogger())
+
+	if pushed != 0 || failed != 1 {
+		t.Fatalf("pushed/failed = %d/%d, want 0/1", pushed, failed)
+	}
+	if fmt.Sprint(claimed) != "[row-create]" {
+		t.Fatalf("claimed rows = %v, want only row-create", claimed)
+	}
+	if fmt.Sprint(marked) != "[row-create]" {
+		t.Fatalf("marked rows = %v, want only row-create", marked)
+	}
+	if statuses["row-create"] != psacampaign.PushApproved {
+		t.Fatalf("row-create status = %s, want requeued approved", statuses["row-create"])
+	}
+}
+
 func TestDrainPushQueue_UpdateTransient403RequeuesApproved(t *testing.T) {
 	edit, err := os.ReadFile("testdata/psa-campaign-edit-raw.json")
 	if err != nil {

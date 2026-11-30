@@ -160,10 +160,15 @@ func DrainPushQueue(ctx context.Context, c *Client, q psacampaign.PushQueueStore
 		}
 
 		if row.Operation == psacampaign.OpCreate {
-			if drainCreate(ctx, c, q, linker, row, logger) {
+			created, stop := drainCreate(ctx, c, q, linker, row, logger)
+			if created {
 				pushed++
 			} else {
 				failed++
+			}
+			if stop {
+				logger.Error(ctx, "psaportal: stopping drain after campaign create session failure")
+				break
 			}
 			continue
 		}
@@ -201,13 +206,14 @@ func DrainPushQueue(ctx context.Context, c *Client, q psacampaign.PushQueueStore
 
 // drainCreate executes one approved create row: creates the portal campaign,
 // links the new id back onto the internal campaign, and records the outcome.
-// Returns true on success.
-func drainCreate(ctx context.Context, c *Client, q psacampaign.PushQueueStore, linker psacampaign.CampaignLinker, row psacampaign.PushRow, logger observability.Logger) bool {
+// It returns whether the create succeeded and whether the session failed badly
+// enough that later queue rows must remain unclaimed.
+func drainCreate(ctx context.Context, c *Client, q psacampaign.PushQueueStore, linker psacampaign.CampaignLinker, row psacampaign.PushRow, logger observability.Logger) (created, stop bool) {
 	if row.Diff.Create == nil {
 		if err := q.MarkResult(ctx, row.ID, psacampaign.PushFailed, "", "create row missing formData"); err != nil {
 			logger.Error(ctx, "psaportal: mark create-missing-formData failed", observability.String("row_id", row.ID), observability.Err(err))
 		}
-		return false
+		return false, false
 	}
 
 	// Idempotency guard: if a prior attempt on this row already created and
@@ -224,7 +230,7 @@ func drainCreate(ctx context.Context, c *Client, q psacampaign.PushQueueStore, l
 			if markErr := q.MarkResult(ctx, row.ID, psacampaign.PushFailed, "", "idempotency lookup failed: "+err.Error()); markErr != nil {
 				logger.Error(ctx, "psaportal: mark create idempotency-failed result failed", observability.String("row_id", row.ID), observability.Err(markErr))
 			}
-			return false
+			return false, false
 		}
 		if existingID != "" {
 			logger.Info(ctx, "psaportal: create row already linked, recording existing id without re-creating",
@@ -235,7 +241,7 @@ func drainCreate(ctx context.Context, c *Client, q psacampaign.PushQueueStore, l
 			if err := q.MarkResult(ctx, row.ID, psacampaign.PushPushed, string(resultJSON), ""); err != nil {
 				logger.Error(ctx, "psaportal: mark create pushed (idempotent) result failed", observability.String("row_id", row.ID), observability.Err(err))
 			}
-			return true
+			return true, false
 		}
 	}
 
@@ -249,10 +255,10 @@ func drainCreate(ctx context.Context, c *Client, q psacampaign.PushQueueStore, l
 			observability.String("row_id", row.ID),
 			observability.String("campaign_name", row.Diff.Create.CampaignName),
 			observability.Err(err))
-		if markErr := q.MarkResult(ctx, row.ID, psacampaign.PushFailed, "", "portal existence check failed: "+err.Error()); markErr != nil {
+		if markErr := q.MarkResult(ctx, row.ID, pushOutcome(err), "", "portal existence check failed: "+err.Error()); markErr != nil {
 			logger.Error(ctx, "psaportal: mark create portal-check-failed result failed", observability.String("row_id", row.ID), observability.Err(markErr))
 		}
-		return false
+		return false, errors.Is(err, ErrNoDataEnvelope)
 	} else if existingID != "" {
 		logger.Info(ctx, "psaportal: campaign already exists on the portal, recording it without re-creating",
 			observability.String("row_id", row.ID),
@@ -270,7 +276,7 @@ func drainCreate(ctx context.Context, c *Client, q psacampaign.PushQueueStore, l
 		if err := q.MarkResult(ctx, row.ID, psacampaign.PushPushed, string(resultJSON), ""); err != nil {
 			logger.Error(ctx, "psaportal: mark create pushed (portal-existing) result failed", observability.String("row_id", row.ID), observability.Err(err))
 		}
-		return true
+		return true, false
 	}
 
 	newID, err := c.CreateCampaign(ctx, *row.Diff.Create)
@@ -283,7 +289,7 @@ func drainCreate(ctx context.Context, c *Client, q psacampaign.PushQueueStore, l
 			observability.String("row_id", row.ID),
 			observability.String("outcome", string(outcome)),
 			observability.Err(err))
-		return false
+		return false, false
 	}
 
 	if linker != nil && row.InternalCampaignID != "" {
@@ -311,5 +317,5 @@ func drainCreate(ctx context.Context, c *Client, q psacampaign.PushQueueStore, l
 	logger.Info(ctx, "psaportal: portal campaign created",
 		observability.String("row_id", row.ID),
 		observability.String("psa_campaign_id", newID))
-	return true
+	return true, false
 }
