@@ -72,6 +72,16 @@ func TestMigration000053ShippingCosts(t *testing.T) {
 	require.NoError(t, err)
 	requireSaleShipping(t, ctx, db, "s-old-shape", 600, "estimated", 8400)
 
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO campaign_sales
+			(id, purchase_id, sale_channel, sale_price_cents, sale_date, net_profit_cents)
+		VALUES
+			('s-old-no-shipping', 'p-old-no-shipping', 'cardshow', 10000, '2026-02-01', 9000),
+			('s-old-high-value', 'p-old-high-value', 'ebay', 20001, '2026-02-01', 19001)`)
+	require.NoError(t, err)
+	requireSaleShipping(t, ctx, db, "s-old-no-shipping", 0, "not_applicable", 9000)
+	requireSaleShipping(t, ctx, db, "s-old-high-value", 1600, "estimated", 17401)
+
 	// New image shape: an explicit source means the cost and already-adjusted
 	// profit are authoritative; the compatibility trigger must not subtract again.
 	_, err = db.ExecContext(ctx, `
@@ -92,6 +102,45 @@ func TestMigration000053ShippingCosts(t *testing.T) {
 			0, 'actual')`)
 	require.NoError(t, err)
 	requireSaleShipping(t, ctx, db, "s-actual-zero", 0, "actual", 9000)
+
+	nullCases := []struct {
+		name       string
+		columnName string
+		query      string
+	}{
+		{
+			name:       "NULL source is not repaired",
+			columnName: "shipping_cost_source",
+			query: `INSERT INTO campaign_sales
+				(id, purchase_id, sale_channel, sale_price_cents, sale_date,
+				 shipping_cost_cents, shipping_cost_source, net_profit_cents)
+				VALUES ('s-null-source', 'p-null-source', 'ebay', 10000, '2026-02-01', 0, NULL, 9000)`,
+		},
+		{
+			name:       "NULL cost fails",
+			columnName: "shipping_cost_cents",
+			query: `INSERT INTO campaign_sales
+				(id, purchase_id, sale_channel, sale_price_cents, sale_date,
+				 shipping_cost_cents, shipping_cost_source, net_profit_cents)
+				VALUES ('s-null-cost', 'p-null-cost', 'ebay', 10000, '2026-02-01', NULL, 'actual', 9000)`,
+		},
+		{
+			name:       "NULL profit fails",
+			columnName: "net_profit_cents",
+			query: `INSERT INTO campaign_sales
+				(id, purchase_id, sale_channel, sale_price_cents, sale_date,
+				 shipping_cost_cents, shipping_cost_source, net_profit_cents)
+				VALUES ('s-null-profit', 'p-null-profit', 'ebay', 10000, '2026-02-01', 0, 'actual', NULL)`,
+		},
+	}
+	for _, tc := range nullCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, insertErr := db.ExecContext(ctx, tc.query)
+			require.Error(t, insertErr)
+			require.ErrorContains(t, insertErr, `null value in column "`+tc.columnName+`"`)
+			require.ErrorContains(t, insertErr, "violates not-null constraint")
+		})
+	}
 
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO campaign_sales
@@ -181,8 +230,13 @@ func insertMigration000053Purchases(t *testing.T, ctx context.Context, db *DB) {
 		SELECT id, 'camp-shipping', id, id, '2026-02-01'
 		FROM (VALUES
 			('p-old-shape'),
+			('p-old-no-shipping'),
+			('p-old-high-value'),
 			('p-new-shape'),
 			('p-actual-zero'),
+			('p-null-source'),
+			('p-null-cost'),
+			('p-null-profit'),
 			('p-negative'),
 			('p-invalid-source')
 		) AS fixture(id)`)

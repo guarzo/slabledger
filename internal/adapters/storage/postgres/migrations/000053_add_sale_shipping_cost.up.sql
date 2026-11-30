@@ -39,7 +39,7 @@ ALTER TABLE campaign_sales
 -- their cost and already-adjusted profit remain untouched.
 CREATE OR REPLACE FUNCTION public.campaign_sales_derive_shipping_cost() RETURNS trigger AS $$
 BEGIN
-    IF NEW.shipping_cost_source IS NULL OR NEW.shipping_cost_source = '' THEN
+    IF NEW.shipping_cost_source = '' THEN
         IF NEW.sale_channel IN ('inperson', 'local', 'gamestop', 'cardshow') THEN
             NEW.shipping_cost_cents := 0;
             NEW.shipping_cost_source := 'not_applicable';
