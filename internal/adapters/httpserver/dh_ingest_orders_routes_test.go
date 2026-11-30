@@ -23,20 +23,6 @@ func (f *routeTestDHOrdersIngester) RunOnce(_ context.Context, since string) (*s
 }
 
 func TestDHIngestOrdersRouteRequiresAdminAndReachesHandler(t *testing.T) {
-	logger := mocks.NewMockLogger()
-	ingester := &routeTestDHOrdersIngester{}
-	dhHandler := handlers.NewDHHandler(handlers.DHHandlerDeps{
-		Logger:         logger,
-		BaseCtx:        context.Background(),
-		OrdersIngester: ingester,
-	})
-	router := NewRouter(RouterConfig{
-		DHHandler:     dhHandler,
-		LocalAPIToken: "fixture",
-		Logger:        logger,
-		SPAHandler:    handlers.NewSPAHandler(logger),
-	}).Setup()
-
 	for _, tc := range []struct {
 		name       string
 		token      string
@@ -44,9 +30,22 @@ func TestDHIngestOrdersRouteRequiresAdminAndReachesHandler(t *testing.T) {
 		wantCalls  int
 	}{
 		{name: "authenticated admin", token: "fixture", wantStatus: http.StatusOK, wantCalls: 1},
-		{name: "unauthenticated", wantStatus: http.StatusUnauthorized, wantCalls: 1},
+		{name: "unauthenticated", wantStatus: http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logger := mocks.NewMockLogger()
+			ingester := &routeTestDHOrdersIngester{}
+			dhHandler := handlers.NewDHHandler(handlers.DHHandlerDeps{
+				Logger:         logger,
+				BaseCtx:        context.Background(),
+				OrdersIngester: ingester,
+			})
+			router := NewRouter(RouterConfig{
+				DHHandler:     dhHandler,
+				LocalAPIToken: "fixture",
+				Logger:        logger,
+				SPAHandler:    handlers.NewSPAHandler(logger),
+			}).Setup()
 			req := httptest.NewRequest(http.MethodPost, "/api/dh/ingest-orders?since=2026-01-01T00:00:00Z", nil)
 			if tc.token != "" {
 				req.Header.Set("Authorization", "Bearer "+tc.token)
