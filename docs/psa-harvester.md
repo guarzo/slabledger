@@ -172,17 +172,21 @@ fly machine run registry.fly.io/slabledger-psa-harvest:harvest --region iad --vm
 
 ### Schedule
 
-**The primary cadence is a GitHub Actions cron** (`.github/workflows/psa-harvest-cron.yml`):
-at minute **47** of each hour it runs `fly machine start` on the app's machine, away from
-GitHub's minute-0 load peak and the Fly machine's approximate :26 tick. GitHub schedules can
-still be delayed or dropped: this is a best-effort mitigation, not an hourly guarantee.
-The start command does not depend on the machine's schedule state, providing a fallback
-when a deploy disrupts Fly's timer (as on 2026-07-16 and 2026-07-19). It needs a
-`FLY_API_TOKEN` repo secret (`fly tokens create deploy -a slabledger-psa-harvest`).
-A red run in the Actions tab is the alert surface; "machine already started" is treated as
-success. Fly's on-machine schedule (below) stays as a second layer — GitHub cron is
-best-effort and either layer may provide an attempt when the other misses. A double fire
-can produce a duplicate harvest; neither timer proves that fresh rows were written.
+The effective cadence has three bounded triggers:
+
+1. Fly's on-machine `schedule = hourly` is the steady-state cadence.
+2. `.github/workflows/psa-harvest-deploy.yml` handles a successful, bot-owned harvester
+   deployment on the current `main` SHA. It requires exactly one machine, reasserts
+   `schedule=hourly` and `restart=never`, starts one run, and polls for a newer snapshot
+   within the harvester's five-minute deadline.
+3. A successful `psa-publish` in the main app starts the same machine through Fly's
+   Machines API. Calls are coalesced in process for five minutes; failure is logged but
+   never undoes the committed approval.
+
+`.github/workflows/psa-harvest-cron.yml` remains a best-effort watchdog at minute **47**.
+GitHub schedules can be delayed or dropped, so it is detection and an extra start attempt,
+not the hourly guarantee. It needs the app-scoped `FLY_API_TOKEN` repository secret. Queue
+claims make a double fire safe; repeated starts do not create another machine.
 
 The Fly-side cadence lives on the **machine**, not in `fly.harvest.toml` or the deploy — it
 is set with `fly machine update --schedule` and is what makes Fly fire the machine on its own:
@@ -236,11 +240,13 @@ fly machine destroy <extra_machine_id> --force -a slabledger-psa-harvest
 
 ### Updating the harvester after a code change
 
-`fly deploy` (used to ship the main app from the same repo) **also rebuilds and rolls
-the harvester machine to the new image automatically** — the machine is managed as part
-of the app, so a merge + deploy is enough to get new harvester code running; you do not
-need to hand-roll the image onto the machine. Confirm the roll landed and the schedule
-survived it:
+`fly deploy` also rebuilds and rolls the harvester machine to the new image. The
+harvester deployment then emits a GitHub deployment status. `psa-harvest-deploy.yml`
+accepts only the latest successful `fly-io[bot]` production status for the exact current
+`main` SHA, repairs the machine, and starts one verification run. A non-matching, stale,
+or superseded event does not mutate Fly.
+
+For manual inspection, Tom can read the current state with:
 
 ```bash
 # The machine's LAST UPDATED should be the deploy time, on the new image.
@@ -251,13 +257,15 @@ fly machine list -a slabledger-psa-harvest
 fly machine status <machine_id> -a slabledger-psa-harvest --display-config | grep -i schedule
 ```
 
-> **A displayed schedule is not proof the scheduler is firing.** After the 2026-07-16
-> deploy recreated the machine, its config still showed `"schedule": "hourly"` but Fly
-> never started it again — zero start events for two days. After any deploy, also check
-> the event log (`fly machine status <machine_id>`) or the harvester's DB writes
-> (`psa_portal_token.updated_at`) for a run *after* the deploy time. If the machine
-> isn't firing, re-assert with `fly machine update <machine_id> --schedule hourly` and
-> kick one run with `fly machine start <machine_id>`.
+> **A displayed schedule is not proof the scheduler is firing.** The deploy workflow
+> therefore verifies a snapshot written by a post-deploy run. Tom can additionally
+> inspect start events with `fly machine status <machine_id>`. If a run is missing,
+> reassert with `fly machine update <machine_id> --schedule hourly --restart no`
+> and start exactly one run with `fly machine start <machine_id>`.
+>
+> Do not add retry-on-failure or trigger a loop after a login error. `restart = never`
+> and the five-minute process timeout bound repeated credential submissions; the
+> next scheduled or human-approved trigger is the next attempt.
 
 If you ever need to force a specific image onto the machine manually (e.g. rolling back):
 
@@ -270,6 +278,20 @@ fly machine update <machine_id> \
 
 Re-pass `--schedule hourly` on any `fly machine update` — it is set, not preserved implicitly. (Alternatively,
 `fly machine destroy <machine_id>` then recreate with the `fly machine run` command above.)
+
+### Post-merge proof for an approved push
+
+After the first deployed revision carrying the new triggers:
+
+1. Select one controlled pending PSA campaign push and record its `pushId`, approval time,
+   and deployed commit SHA.
+2. Approve it once in SlabLedger. Do not manually start or repair a Fly machine.
+3. Watch the named queue row through the SlabLedger API until its status is `pushed`.
+   Record the terminal time and require roughly one hour or less from approval.
+4. Separately confirm the deploy workflow repaired exactly one machine and produced a
+   newer `snapshotFetchedAt`. Snapshot freshness proves a harvest ran; only the named row
+   proves the approved push drained. If the row is `failed`, retain the error and treat the
+   latency outcome as not proven.
 
 ### Other platforms
 
@@ -287,6 +309,22 @@ four env vars from a Secret.
 | `PSA_CAMPAIGN_SYNC_ENABLED` | harvester only | gates the campaign snapshot fetch + push-queue drain described above; the app reads/writes the tables regardless but never contacts PSA itself |
 | `PSA_PUSH_SIGNING_KEY` | harvester + app | HMAC key authenticating push approvals; **must be byte-identical on both** or the harvester rejects every approval the app signs. ≥32 chars (`openssl rand -hex 32`). **Mandatory since SLA-44: unset on the harvester and it exits 1 before launching Chromium — no harvest at all, not merely no pushes.** Unset on the app ⇒ `psa-publish` returns 503 |
 | `PSA_PUSH_SIGNING_KEY_ID` | harvester + app | opaque label for the key above, for rotation; not a secret. Defaults to `default` |
+| `PSA_HARVEST_FLY_API_TOKEN` | main app only | app-scoped Fly deploy token restricted to `slabledger-psa-harvest`; used to list and start its one machine after approval. Never use an org-scoped or personal token. |
+
+Tom-only setup for the main app:
+
+```bash
+# Run where Fly authentication is configured.
+fly tokens create deploy -a slabledger-psa-harvest --name "slabledger approval trigger" --expiry 8760h
+
+# Tom owns this production secret mutation.
+fly secrets set -a slabledger PSA_HARVEST_FLY_API_TOKEN='FlyV1 ...'
+```
+
+The adapter does not create, destroy, update, or retry Machines. It fails if the app does
+not contain exactly one machine, and it coalesces concurrent/recent approval triggers.
+The GitHub deployment workflow separately needs a repository `FLY_API_TOKEN` with
+update/start access to the same app; that token never enters the main app process.
 
 The **main app** needs `ENCRYPTION_KEY` + `DATABASE_URL` (to decrypt/read the token),
 `PSA_SYNC_ENABLED=true` to run the daily import, **and** `PSA_PORTAL_EMAIL` +

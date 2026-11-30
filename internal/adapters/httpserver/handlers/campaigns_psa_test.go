@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,12 +147,20 @@ func TestHandlePSAPublish(t *testing.T) {
 		getErr     error
 		approveErr error
 		signed     bool
+		triggerErr error
 		wantStatus int
 	}{
 		{
 			name:       "pending row approved",
 			body:       `{"pushId":"push-123"}`,
 			signed:     true,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "trigger failure does not undo approval",
+			body:       `{"pushId":"push-123"}`,
+			signed:     true,
+			triggerErr: context.DeadlineExceeded,
 			wantStatus: http.StatusOK,
 		},
 		{
@@ -205,7 +214,12 @@ func TestHandlePSAPublish(t *testing.T) {
 					return tt.approveErr
 				},
 			}
-			var extra []CampaignsHandlerOption
+			var triggerCalls atomic.Int32
+			trigger := &mocks.PSAHarvestTriggerMock{TriggerFn: func(context.Context) error {
+				triggerCalls.Add(1)
+				return tt.triggerErr
+			}}
+			extra := []CampaignsHandlerOption{WithPSAHarvestTrigger(trigger)}
 			if tt.signed {
 				extra = append(extra, WithPSAApprovalSigner(testApprovalSigner(t)))
 			}
@@ -217,7 +231,15 @@ func TestHandlePSAPublish(t *testing.T) {
 			req = req.WithContext(ctx)
 			rec := httptest.NewRecorder()
 			h.HandlePSAPublish(rec, req)
+			h.WaitBackground()
 
+			wantTriggers := int32(0)
+			if tt.wantStatus == http.StatusOK {
+				wantTriggers = 1
+			}
+			if triggerCalls.Load() != wantTriggers {
+				t.Fatalf("trigger calls = %d, want %d", triggerCalls.Load(), wantTriggers)
+			}
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("expected %d, got %d: %s", tt.wantStatus, rec.Code, rec.Body.String())
 			}
@@ -252,14 +274,22 @@ func TestHandlePSAPublish(t *testing.T) {
 }
 
 func TestHandlePSAPublish_NoQueue(t *testing.T) {
-	h := newTestPSAHandler(nil, nil)
+	var calls atomic.Int32
+	h := newTestPSAHandler(nil, nil, WithPSAHarvestTrigger(&mocks.PSAHarvestTriggerMock{TriggerFn: func(context.Context) error {
+		calls.Add(1)
+		return nil
+	}}))
 	body := `{"pushId":"push-123"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/campaigns/c1/psa-publish", strings.NewReader(body))
 	req.SetPathValue("id", "c1")
 	rec := httptest.NewRecorder()
 	h.HandlePSAPublish(rec, req)
+	h.WaitBackground()
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d", rec.Code)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("trigger calls = %d, want 0", calls.Load())
 	}
 }
 
@@ -274,15 +304,65 @@ func TestHandlePSAPublish_Unauthenticated(t *testing.T) {
 			return nil
 		},
 	}
-	h := newTestPSAHandler(nil, queue, WithPSAApprovalSigner(testApprovalSigner(t)))
+	var triggerCalls atomic.Int32
+	h := newTestPSAHandler(nil, queue, WithPSAApprovalSigner(testApprovalSigner(t)), WithPSAHarvestTrigger(&mocks.PSAHarvestTriggerMock{TriggerFn: func(context.Context) error {
+		triggerCalls.Add(1)
+		return nil
+	}}))
 	body := `{"pushId":"push-123"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/campaigns/c1/psa-publish", strings.NewReader(body))
 	req.SetPathValue("id", "c1")
 	rec := httptest.NewRecorder()
 	h.HandlePSAPublish(rec, req)
+	h.WaitBackground()
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d: %s", rec.Code, rec.Body.String())
 	}
+	if triggerCalls.Load() != 0 {
+		t.Fatalf("trigger calls = %d, want 0", triggerCalls.Load())
+	}
+}
+
+func TestHandlePSAPublish_TracksAndCancelsTrigger(t *testing.T) {
+	baseCtx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	queue := &mocks.PushQueueStoreMock{
+		GetFn:     func(context.Context, string) (psacampaign.PushRow, error) { return pendingPushRow("push-123"), nil },
+		ApproveFn: func(context.Context, string, psacampaign.Approval) error { return nil },
+	}
+	trigger := &mocks.PSAHarvestTriggerMock{TriggerFn: func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		return ctx.Err()
+	}}
+	h := NewCampaignsHandler(nil, nil, nil, nil, observability.NewNoopLogger(), baseCtx,
+		WithPSAPushQueue(queue), WithPSAApprovalSigner(testApprovalSigner(t)), WithPSAHarvestTrigger(trigger))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/campaigns/c1/psa-publish", strings.NewReader(`{"pushId":"push-123"}`))
+	req.SetPathValue("id", "c1")
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, &auth.User{Username: "alice"}))
+	rec := httptest.NewRecorder()
+	h.HandlePSAPublish(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	<-started
+
+	waited := make(chan struct{})
+	go func() {
+		h.WaitBackground()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("WaitBackground returned before trigger exited")
+	case <-time.After(25 * time.Millisecond):
+	}
+	cancel()
+	<-cancelled
+	<-waited
 }
 
 func TestHandleListPSAPushes(t *testing.T) {

@@ -444,6 +444,32 @@ func TestPSAPortalEnabled(t *testing.T) {
 	}
 }
 
+func TestPSAHarvestFlyToken(t *testing.T) {
+	t.Setenv("PSA_PORTAL_EMAIL", "")
+	t.Setenv("PSA_PORTAL_PASSWORD", "")
+	t.Setenv("PSA_PORTAL_ENABLED", "")
+	tests := []struct {
+		name string
+		env  string
+		want string
+	}{
+		{name: "empty by default"},
+		{name: "loaded for approval triggers", env: "FlyV1 app-token", want: "FlyV1 app-token"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PSA_HARVEST_FLY_API_TOKEN", tt.env)
+			cfg := FromEnv(Default())
+			if cfg.PSAPortal.HarvestTriggerToken != tt.want {
+				t.Errorf("HarvestTriggerToken = %q, want %q", cfg.PSAPortal.HarvestTriggerToken, tt.want)
+			}
+			if cfg.PSAPortal.Enabled {
+				t.Error("harvest trigger token must not enable the portal reader")
+			}
+		})
+	}
+}
+
 func TestPSAPortalProxyURL(t *testing.T) {
 	tests := []struct {
 		name string

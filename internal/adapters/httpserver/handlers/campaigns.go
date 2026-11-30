@@ -29,6 +29,12 @@ type DHPriceSyncer interface {
 	SyncPurchasePrice(ctx context.Context, purchaseID string)
 }
 
+// PSAHarvestTrigger starts the existing run-to-completion PSA harvester after
+// an approval commits. Provider details stay outside the HTTP handler layer.
+type PSAHarvestTrigger interface {
+	Trigger(ctx context.Context) error
+}
+
 // CampaignsHandler handles campaign-related HTTP requests.
 type CampaignsHandler struct {
 	dhRecovery       DHInventoryRecovery
@@ -47,10 +53,11 @@ type CampaignsHandler struct {
 	bgWG             sync.WaitGroup // tracks background goroutines (e.g. DH listing)
 	rowProvider      RowProvider    // optional: fetches PSA data from the portal
 
-	psaSnapshots psacampaign.SnapshotStore  // optional: PSA portal campaign snapshot reader
-	psaQueue     psacampaign.PushQueueStore // optional: PSA propose/publish push queue
-	psaCatalog   psacampaign.CatalogStore   // optional: PSA spec-list/subject catalog reader
-	psaSigner    psacampaign.ApprovalSigner // optional: signs push approvals; without it, publish is refused
+	psaSnapshots      psacampaign.SnapshotStore  // optional: PSA portal campaign snapshot reader
+	psaQueue          psacampaign.PushQueueStore // optional: PSA propose/publish push queue
+	psaCatalog        psacampaign.CatalogStore   // optional: PSA spec-list/subject catalog reader
+	psaSigner         psacampaign.ApprovalSigner // optional: signs push approvals; without it, publish is refused
+	psaHarvestTrigger PSAHarvestTrigger          // optional: starts the harvester after approval
 }
 
 // CampaignsHandlerOption configures optional dependencies on CampaignsHandler.
@@ -109,6 +116,26 @@ func WithPSACatalogStore(s psacampaign.CatalogStore) CampaignsHandlerOption {
 // watching beats failing silently in a background job an hour on.
 func WithPSAApprovalSigner(s psacampaign.ApprovalSigner) CampaignsHandlerOption {
 	return func(h *CampaignsHandler) { h.psaSigner = s }
+}
+
+// WithPSAHarvestTrigger supplies the bounded, best-effort harvester start used
+// after a push approval has committed.
+func WithPSAHarvestTrigger(t PSAHarvestTrigger) CampaignsHandlerOption {
+	return func(h *CampaignsHandler) { h.psaHarvestTrigger = t }
+}
+
+func (h *CampaignsHandler) triggerPSAHarvest() {
+	if h.psaHarvestTrigger == nil {
+		return
+	}
+	h.bgWG.Add(1)
+	go func() {
+		defer h.bgWG.Done()
+		if err := h.psaHarvestTrigger.Trigger(h.baseCtx); err != nil {
+			h.logger.Error(h.baseCtx, "PSA harvester trigger failed; hourly schedule remains the fallback",
+				observability.Err(err))
+		}
+	}()
 }
 
 // NewCampaignsHandler creates a new campaigns handler.

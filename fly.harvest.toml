@@ -4,17 +4,15 @@
 # psa-harvest binary to completion — it logs into the PSA portal, writes a fresh
 # encrypted access token to the shared Postgres, and exits. It has no HTTP service.
 #
-# It is NOT a long-running server. The run cadence lives outside this file: an hourly
-# GitHub Actions cron (.github/workflows/psa-harvest-cron.yml) starts the machine, with
-# Fly's own on-machine `--schedule hourly` as a second layer. See docs/psa-harvester.md,
-# which is the source of truth for cadence and for post-deploy verification.
+# It is NOT a long-running server. Fly's machine schedule is the steady cadence;
+# approval starts and a post-deploy GitHub repair add bounded fallbacks. The sparse
+# GitHub cron remains a watchdog, not the hourly guarantee. See docs/psa-harvester.md.
 #
 # This app is set up for auto-deploy, and a deploy rolls the harvester machine onto the
 # new image on its own — a merge is enough to ship harvester code; you do not hand-roll
-# the image onto the machine. What a deploy does NOT guarantee is that the machine keeps
-# firing: a deploy that recreates the machine has silently killed the Fly-side schedule
-# before (2026-07-16). After a deploy, verify a run actually happened — see "Updating the
-# harvester after a code change" in docs/psa-harvester.md.
+# the image onto the machine. A deploy does NOT guarantee that the machine keeps firing:
+# recreation has silently killed the Fly-side schedule before (2026-07-16). The deploy
+# workflow reasserts schedule/restart and verifies a post-deploy run; see the docs.
 #
 # The [vm]/primary_region blocks below apply to `fly deploy`, but a manual one-off
 # `fly machine run` does NOT reliably inherit them — pass --region/--vm-* explicitly there.
