@@ -1,12 +1,11 @@
-# Hourly watchdog for the PSA harvester (see docs/psa-harvester.md; the
-# 2026-07-19 harvest-cron design doc it also cited was never committed).
+# Best-effort watchdog for the PSA harvester (see docs/psa-harvester.md).
 #
-# Fly's on-machine schedule has twice stopped firing silently after a deploy
-# recreated the machine. This workflow is the primary cadence: `fly machine
-# start` works regardless of the machine's schedule state, so deploys can no
-# longer kill the pipeline. Fly's `--schedule hourly` stays on the machine as
-# a second layer; a double fire is harmless (idempotent snapshot upsert,
-# atomic push-queue claims).
+# Fly's `--schedule hourly` is the steady cadence. The deploy workflow repairs
+# that schedule after Fly deploys, and the main app starts the machine after a
+# push approval. This cron remains a useful extra start attempt and detector:
+# GitHub schedules can be delayed for hours, but `fly machine start` does not
+# depend on Fly's timer state. A double fire is harmless (idempotent snapshot
+# upsert, atomic push-queue claims).
 #
 # A red run here is the alert surface: bad FLY_API_TOKEN, no machine, a Fly API
 # failure, or a stale snapshot (the harvester started but did not produce fresh

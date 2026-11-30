@@ -9,9 +9,13 @@ import (
 	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/httpserver/handlers"
+	"github.com/guarzo/slabledger/internal/adapters/httpserver/middleware"
+	"github.com/guarzo/slabledger/internal/domain/auth"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
 	"github.com/guarzo/slabledger/internal/domain/psacampaign"
+	"github.com/guarzo/slabledger/internal/platform/config"
+	"github.com/guarzo/slabledger/internal/platform/crypto"
 	"github.com/guarzo/slabledger/internal/testutil/mocks"
 )
 
@@ -51,6 +55,49 @@ func noDiffCampaignAndPortal() (*inventory.Campaign, psacampaign.PortalCampaign)
 // binary — invisible to every test that builds the handler directly with
 // WithPSACatalogStore in hand, which is exactly what Task 9's tests do. This
 // test goes through campaignsHandlerOptions itself to close that gap.
+func TestCampaignsHandlerOptions_WiresPSAHarvestTrigger(t *testing.T) {
+	cfg := config.Default()
+	signer, err := crypto.NewHMACSigner(strings.Repeat("k", 32), "test-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	triggered := make(chan struct{}, 1)
+	trigger := &mocks.PSAHarvestTriggerMock{TriggerFn: func(context.Context) error {
+		triggered <- struct{}{}
+		return nil
+	}}
+	queue := &mocks.PushQueueStoreMock{
+		GetFn: func(context.Context, string) (psacampaign.PushRow, error) {
+			return psacampaign.PushRow{ID: "push-1", Operation: psacampaign.OpUpdate, Diff: psacampaign.ProposedDiff{Changes: []psacampaign.FieldChange{{Field: "budget", Old: "1", New: "2"}}}}, nil
+		},
+	}
+	deps := ServerDependencies{PSAHarvestTrigger: trigger, PSAPushQueue: queue, PSAApprovalSigner: signer}
+	h := handlers.NewCampaignsHandler(nil, nil, nil, nil, observability.NewNoopLogger(), context.Background(), campaignsHandlerOptions(deps)...)
+	req := httptest.NewRequest(http.MethodPost, "/api/campaigns/c1/psa-publish", strings.NewReader(`{"pushId":"push-1"}`))
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, &auth.User{Username: "alice"}))
+	rec := httptest.NewRecorder()
+	h.HandlePSAPublish(rec, req)
+	h.WaitBackground()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("publish status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-triggered:
+	default:
+		t.Fatal("campaignsHandlerOptions did not wire the harvest trigger")
+	}
+
+	cfg.PSAPortal.HarvestTriggerToken = "FlyV1 scoped-token"
+	built := buildPSAHarvestTrigger(t.Context(), &cfg, observability.NewNoopLogger())
+	if built == nil {
+		t.Fatal("configured token produced nil trigger")
+	}
+	cfg.PSAPortal.HarvestTriggerToken = ""
+	if got := buildPSAHarvestTrigger(t.Context(), &cfg, observability.NewNoopLogger()); got != nil {
+		t.Fatal("empty token produced a trigger")
+	}
+}
+
 func TestCampaignsHandlerOptions_WiresPSACatalogStore(t *testing.T) {
 	c, portal := noDiffCampaignAndPortal()
 	now := time.Now()

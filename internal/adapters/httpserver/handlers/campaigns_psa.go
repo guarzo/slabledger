@@ -318,6 +318,7 @@ func (h *CampaignsHandler) HandlePSAPublish(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	h.triggerPSAHarvest()
 	writeJSON(w, http.StatusOK, map[string]string{"pushId": req.PushID, "status": string(psacampaign.PushApproved)})
 }
 

@@ -1,0 +1,151 @@
+# Reassert the PSA harvester's machine schedule after Fly deploys. This is a
+# production mutation, so every identity and revision guard below must match.
+name: psa-harvest-deploy
+
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+jobs:
+  repair-harvester:
+    if: >-
+      github.repository == 'guarzo/slabledger' &&
+      github.event.deployment_status.state == 'success' &&
+      github.event.deployment_status.creator.login == 'fly-io[bot]' &&
+      github.event.deployment.creator.login == 'fly-io[bot]' &&
+      github.event.deployment.environment == 'production' &&
+      github.event.deployment.description == 'Deploying slabledger-psa-harvest to Fly.io'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FLY_APP: slabledger-psa-harvest
+      DEPLOYMENT_ID: ${{ github.event.deployment.id }}
+      DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
+      STATUS_ID: ${{ github.event.deployment_status.id }}
+      HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
+    steps:
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+
+      - name: Signal deploy repair start
+        run: |
+          if [ -z "${HEALTHCHECK_URL:-}" ]; then
+            exit 0
+          fi
+          curl -fsS -m 10 --retry 3 --retry-delay 2 "${HEALTHCHECK_URL}/start" || \
+            echo "::warning::could not reach Healthchecks.io /start endpoint"
+
+      - name: Bind deployment status to current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          latest_status=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$DEPLOYMENT_ID/statuses" --jq '.[0].id // empty')
+          if [ "$latest_status" != "$STATUS_ID" ]; then
+            echo "::error::deployment status is stale or superseded"
+            exit 1
+          fi
+
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha // empty')
+          if [ -z "$main_sha" ] || [ "$main_sha" != "$DEPLOYMENT_SHA" ]; then
+            echo "::error::deployment SHA is not the current main SHA"
+            exit 1
+          fi
+          echo "validated harvester deployment $DEPLOYMENT_ID at $DEPLOYMENT_SHA"
+
+      - name: Repair schedule and start one harvester run
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          PSA_STATUS_URL: ${{ secrets.PSA_STATUS_URL }}
+          PSA_API_TOKEN: ${{ secrets.PSA_API_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${FLY_API_TOKEN:-}" ] || [ -z "${PSA_STATUS_URL:-}" ] || [ -z "${PSA_API_TOKEN:-}" ]; then
+            echo "::error::FLY_API_TOKEN, PSA_STATUS_URL and PSA_API_TOKEN are required"
+            exit 1
+          fi
+
+          before=$(curl -sS --fail-with-body --max-time 30 \
+            -H "Authorization: Bearer $PSA_API_TOKEN" "$PSA_STATUS_URL" |
+            jq -r '.snapshotFetchedAt // empty')
+          if [ -z "$before" ] || ! before_epoch=$(date -u -d "$before" +%s 2>/dev/null); then
+            echo "::error::status endpoint has an invalid snapshotFetchedAt"
+            exit 1
+          fi
+          echo "$before" > "$RUNNER_TEMP/harvest-before.txt"
+          echo "$before_epoch" > "$RUNNER_TEMP/harvest-before-epoch.txt"
+
+          machines=$(flyctl machines list -a "$FLY_APP" --json)
+          if [ "$(jq 'length' <<<"$machines")" -ne 1 ]; then
+            echo "::error::expected exactly one $FLY_APP machine"
+            exit 1
+          fi
+          machine_id=$(jq -r '.[0].id' <<<"$machines")
+
+          flyctl machine update "$machine_id" --schedule hourly --restart no -a "$FLY_APP"
+
+          repaired=$(flyctl machines list -a "$FLY_APP" --json)
+          if [ "$(jq -r '.[0].config.schedule // empty' <<<"$repaired")" != "hourly" ]; then
+            echo "::error::machine schedule was not repaired to hourly"
+            exit 1
+          fi
+          if [ "$(jq -r '.[0].config.restart.policy // empty' <<<"$repaired")" != "no" ]; then
+            echo "::error::machine restart policy is not 'never'"
+            exit 1
+          fi
+
+          if ! flyctl machine start "$machine_id" -a "$FLY_APP"; then
+            state=$(flyctl machines list -a "$FLY_APP" --json | jq -r --arg id "$machine_id" '.[] | select(.id == $id) | .state')
+            case "$state" in
+              started|starting) ;;
+              *) echo "::error::machine $machine_id is not startable (state '$state')"; exit 1 ;;
+            esac
+          fi
+
+      - name: Verify post-deploy harvest advanced
+        env:
+          PSA_STATUS_URL: ${{ secrets.PSA_STATUS_URL }}
+          PSA_API_TOKEN: ${{ secrets.PSA_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          before=$(cat "$RUNNER_TEMP/harvest-before.txt")
+          before_epoch=$(cat "$RUNNER_TEMP/harvest-before-epoch.txt")
+
+          for attempt in $(seq 1 20); do
+            echo "waiting for harvester snapshot ($attempt/20)"
+            sleep 15
+            fetched=$(curl -sS --fail-with-body --max-time 30 --retry 2 --retry-delay 2 \
+              -H "Authorization: Bearer $PSA_API_TOKEN" "$PSA_STATUS_URL" |
+              jq -r '.snapshotFetchedAt // empty')
+            if [ -n "$fetched" ] && fetched_epoch=$(date -u -d "$fetched" +%s 2>/dev/null); then
+              age=$(( $(date -u +%s) - fetched_epoch ))
+              if [ "$fetched_epoch" -gt "$before_epoch" ] && [ "$age" -ge 0 ] && [ "$age" -le 300 ]; then
+                echo "snapshotFetchedAt advanced: $before -> $fetched"
+                exit 0
+              fi
+            fi
+          done
+
+          echo "::error::harvester did not produce a new snapshot within five minutes"
+          exit 1
+
+      - name: Report deploy repair result
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "${HEALTHCHECK_URL:-}" ]; then
+            exit 0
+          fi
+          endpoint="$HEALTHCHECK_URL"
+          if [ "$JOB_STATUS" != "success" ]; then
+            endpoint="${HEALTHCHECK_URL}/fail"
+          fi
+          body=$(printf 'status: %s\nrun: %s' "$JOB_STATUS" "$RUN_URL")
+          curl -fsS -m 10 --retry 3 --retry-delay 2 \
+            --data-raw "$body" "$endpoint" || \
+            echo "::warning::could not reach Healthchecks.io"

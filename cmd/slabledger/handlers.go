@@ -6,6 +6,7 @@ import (
 	"github.com/guarzo/slabledger/internal/adapters/clients/cardladder"
 	"github.com/guarzo/slabledger/internal/adapters/clients/dh"
 	dhlistingadapter "github.com/guarzo/slabledger/internal/adapters/clients/dhlisting"
+	flyclient "github.com/guarzo/slabledger/internal/adapters/clients/fly"
 	"github.com/guarzo/slabledger/internal/adapters/clients/psaportal"
 	"github.com/guarzo/slabledger/internal/adapters/httpserver/handlers"
 	"github.com/guarzo/slabledger/internal/adapters/scheduler"
@@ -277,24 +278,27 @@ func createHandlers(ctx context.Context, in handlerInputs) (ServerDependencies, 
 	deps.FinanceService = in.FinanceService
 	deps.DHPriceSyncService = in.DHPriceSyncService
 
-	// Wire PSA portal snapshot provider for the sync scheduler (if configured)
+	wirePSADependencies(ctx, in, logger, &deps)
+
+	out := handlerOutputs{
+		DHHandler: dhHandler,
+	}
+	return deps, out
+}
+
+func wirePSADependencies(ctx context.Context, in handlerInputs, logger observability.Logger, deps *ServerDependencies) {
 	if in.PSARowProvider != nil {
 		deps.PSARowProvider = in.PSARowProvider
 	}
-
-	// Wire PSA campaign snapshot + push-queue stores so the read/approve
-	// endpoints work even when the harvester (which populates them) isn't
-	// running. DB-only, cheap to construct.
 	if in.DB != nil {
 		deps.PSASnapshotStore = postgres.NewPSACampaignSnapshotStore(in.DB.DB)
 		deps.PSAPushQueue = postgres.NewPSACampaignPushQueueStore(in.DB.DB)
 		deps.PSACatalogStore = postgres.NewPSAPortalCatalogStore(in.DB.DB)
 	}
-
-	// Wire the approval signer. Without a configured key the publish endpoint
-	// answers 503 rather than writing an approval the harvester would refuse an
-	// hour later — the failure belongs where a human is watching for it.
-	if in.Cfg != nil && in.Cfg.PSAPortal.PushSigningKey != "" {
+	if in.Cfg == nil {
+		return
+	}
+	if in.Cfg.PSAPortal.PushSigningKey != "" {
 		signer, err := crypto.NewHMACSigner(in.Cfg.PSAPortal.PushSigningKey, in.Cfg.PSAPortal.PushSigningKeyID)
 		if err != nil {
 			logger.Error(ctx, "PSA push signing key rejected, publish endpoint disabled", observability.Err(err))
@@ -302,9 +306,12 @@ func createHandlers(ctx context.Context, in handlerInputs) (ServerDependencies, 
 			deps.PSAApprovalSigner = signer
 		}
 	}
+	deps.PSAHarvestTrigger = buildPSAHarvestTrigger(ctx, in.Cfg, logger)
+}
 
-	out := handlerOutputs{
-		DHHandler: dhHandler,
+func buildPSAHarvestTrigger(_ context.Context, cfg *config.Config, logger observability.Logger) handlers.PSAHarvestTrigger {
+	if cfg == nil || cfg.PSAPortal.HarvestTriggerToken == "" {
+		return nil
 	}
-	return deps, out
+	return flyclient.NewHarvestTrigger(cfg.PSAPortal.HarvestTriggerToken, "slabledger-psa-harvest", logger)
 }
