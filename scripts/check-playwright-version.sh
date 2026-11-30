@@ -26,7 +26,7 @@ image_ver=$(sed -nE 's|^[[:space:]]*FROM mcr\.microsoft\.com/playwright:v([0-9]+
 # Use the lockfile-resolved version — that is what `npm ci` installs into the
 # harvester image, so it must match the baked-in Chromium. The package.json range
 # (e.g. "^1.61.1") can resolve to a different patch.
-if ! pkg_ver=$(jq -er '.packages["node_modules/@playwright/test"].version // empty' "$LOCKFILE" 2>/dev/null); then
+if ! pkg_ver=$(jq -ers 'if length == 1 and (.[0].packages["node_modules/@playwright/test"].version | type) == "string" and (.[0].packages["node_modules/@playwright/test"].version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) then .[0].packages["node_modules/@playwright/test"].version else error("invalid Playwright version document") end' "$LOCKFILE" 2>/dev/null); then
   echo "FAIL: could not parse @playwright/test version from $LOCKFILE"
   exit 1
 fi
@@ -43,7 +43,7 @@ fi
 if [ "$image_ver" != "$pkg_ver" ]; then
   if $sync; then
     tmp=$(mktemp "${DOCKERFILE}.tmp.XXXXXX")
-    sed -E "s|^([[:space:]]*FROM mcr\\.microsoft\\.com/playwright:)v${image_ver}-noble([[:space:]]*)$|\\1v${pkg_ver}-noble\\2|" \
+    sed -E "s|^([[:space:]]*FROM mcr\\.microsoft\\.com/playwright:)v[0-9]+\\.[0-9]+\\.[0-9]+-noble([[:space:]]*)$|\\1v${pkg_ver}-noble\\2|" \
       "$DOCKERFILE" > "$tmp"
     chmod --reference="$DOCKERFILE" "$tmp"
     mv "$tmp" "$DOCKERFILE"
