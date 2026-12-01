@@ -35,6 +35,10 @@ func (s *dhListingService) reconcileExplicitInventoryTarget(ctx context.Context,
 		)
 	}
 	if observed.Found && observed.InventoryID == p.DHInventoryID {
+		// The authoritative DH status participates in the no-op decision below.
+		// Otherwise a stale local "listed" value can suppress the required PATCH
+		// even though DH reports the item is back in_stock.
+		p.DHStatus = inventory.NormalizeDHStatus(observed.Status)
 		return nil
 	}
 	if s.resetter == nil || s.psaImporter == nil {

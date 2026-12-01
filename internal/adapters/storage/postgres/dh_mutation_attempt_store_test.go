@@ -108,6 +108,31 @@ func TestExplicitListingRequiresConfirmationBeforeAbandoningStaleAttempt(t *test
 	require.Contains(t, receipt, "abandoned by user")
 }
 
+func TestExplicitListingAbandonsStaleAttemptFromReplacedPurchase(t *testing.T) {
+	db, store, _, _, id := setupReturnCore(t, "replacement-cert", 364577, "")
+	ctx := context.Background()
+	_, err := db.ExecContext(ctx, `INSERT INTO dh_mutation_attempts(
+		id,purchase_id,captured_purchase_id,dh_inventory_id,cert_number,grader,kind,phase,payload_identity,started_at
+	) VALUES('replacement-stale', $1,'deleted-purchase',364577,'replacement-cert','PSA','list','intake_patch_sync','old-list',now()-interval '10 minutes')`, id)
+	require.NoError(t, err)
+
+	var replacement *inventory.DHMutationAttempt
+	err = store.WithPurchaseMutation(ctx, id, func(owned context.Context) error {
+		var prepareErr error
+		replacement, prepareErr = store.PrepareDHMutation(owned, id, inventory.DHMutationRequest{
+			Kind: "list", Phase: "intake_patch_sync", PayloadIdentity: "old-list",
+			AllowListingReplay: true, AbandonStaleListingAttempt: true,
+		})
+		return prepareErr
+	})
+	require.NoError(t, err)
+	require.NotNil(t, replacement)
+
+	var outcome string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT outcome FROM dh_mutation_attempts WHERE id='replacement-stale'`).Scan(&outcome))
+	require.Equal(t, "abandoned", outcome)
+}
+
 func TestExplicitListingFreshAttemptStillBlocks(t *testing.T) {
 	db, store, _, _, id := setupReturnCore(t, "fresh-list-cert", 364577, "")
 	ctx := context.Background()
