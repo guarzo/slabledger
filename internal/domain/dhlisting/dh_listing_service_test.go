@@ -879,6 +879,32 @@ func TestExplicitListPatchesWhenDHIsInStockButLocalCacheSaysListed(t *testing.T)
 	}
 }
 
+func TestExplicitListPatchesWhenLocalStatusIsInStockButDHIsListed(t *testing.T) {
+	purchase := &inventory.Purchase{
+		ID: "p-remote-listed", CertNumber: "REMOTE-LISTED-1", DHInventoryID: 42,
+		ReviewedPriceCents: 50000, DHStatus: inventory.DHStatusInStock,
+		DHListingPriceCents: 50000, DHChannelsJSON: `["ebay","shopify"]`,
+	}
+	lookup := &mockPurchaseLookup{purchases: map[string]*inventory.Purchase{purchase.CertNumber: purchase}}
+	remote := &mockInventoryLookup{observation: DHInventoryObservation{
+		Found: true, InventoryID: 42, Status: inventory.DHStatusListed,
+	}}
+	lister := &recordingLister{}
+	svc := newTestService(t, lookup,
+		WithDHListingLister(lister),
+		WithDHListingInventoryLookup(remote),
+	)
+
+	result := svc.(ExplicitListingService).ListPurchaseExplicit(context.Background(), purchase.ID, purchase.CertNumber, "")
+
+	if result.Listed != 1 {
+		t.Fatalf("Listed = %d, want 1; failures=%v", result.Listed, result.FailedCerts)
+	}
+	if len(lister.inventoryIDs) != 1 || lister.inventoryIDs[0] != 42 {
+		t.Fatalf("PATCH inventory IDs = %v, want [42]", lister.inventoryIDs)
+	}
+}
+
 func TestExplicitListRefusesInventorySoldOnDH(t *testing.T) {
 	purchase := &inventory.Purchase{
 		ID: "p-sold", CertNumber: "SOLD-1", DHInventoryID: 467301,

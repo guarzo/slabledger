@@ -38,7 +38,14 @@ func (s *dhListingService) reconcileExplicitInventoryTarget(ctx context.Context,
 		// The authoritative DH status participates in the no-op decision below.
 		// Otherwise a stale local "listed" value can suppress the required PATCH
 		// even though DH reports the item is back in_stock.
-		p.DHStatus = inventory.NormalizeDHStatus(observed.Status)
+		observedStatus := inventory.NormalizeDHStatus(observed.Status)
+		if string(p.DHStatus) != observedStatus {
+			// Cached price/channels prove only the last local listing, not that
+			// DH's current listing matches this request. Force the explicit PATCH
+			// when preflight disagrees with local state.
+			p.DHChannelsJSON = ""
+		}
+		p.DHStatus = observedStatus
 		return nil
 	}
 	if s.resetter == nil || s.psaImporter == nil {
