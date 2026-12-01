@@ -95,16 +95,35 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 			writeError(w, http.StatusServiceUnavailable, "Returned listing state unavailable")
 			return
 		}
+		if r.URL.Query().Get("confirmDHRecreate") == "true" {
+			attempt := state.PrecedingAttempt
+			if attempt == nil || !attempt.Retryable || !attempt.RecreateAllowed || attempt.Kind != "list" || attempt.Phase != "intake_patch_sync" {
+				writeConfirmedReturnError(w, inventory.NewReturnConflict("dh_inventory_recreate_precondition_failed", "The earlier DH listing failure is no longer replayable; reload and try again."))
+				return
+			}
+			r = r.WithContext(dhlisting.WithDHInventoryRecreateConfirmation(r.Context()))
+		}
 		if attempt := state.PrecedingAttempt; attempt != nil {
-			if !inventory.IsStaleDHMutationAttempt(attempt, time.Now()) {
+			retryableList := attempt.Retryable && attempt.Kind == "list" && attempt.Phase == "intake_patch_sync"
+			recreating := r.URL.Query().Get("confirmDHRecreate") == "true"
+			stale := inventory.IsStaleDHMutationAttempt(attempt, time.Now())
+			switch {
+			case retryableList && recreating:
+				// Persisted 5xx eligibility was checked above; the store reuses the
+				// exact attempt instead of attempting another unkeyed PATCH first.
+			case retryableList && stale:
+				// A retryable old listing boundary is already an operator-approved
+				// explicit request. Let this click replace it, without a second popup.
+				r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
+			case !stale:
 				writeConfirmedReturnError(w, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes."))
 				return
-			}
-			if r.URL.Query().Get("confirmStaleAttempt") != "true" {
+			case r.URL.Query().Get("confirmStaleAttempt") != "true":
 				writeConfirmedReturnError(w, inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?"))
 				return
+			default:
+				r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
 			}
-			r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
 		}
 		if r.URL.Query().Get("confirmDHSold") == "true" {
 			if requireUser(w, r) == nil {
@@ -167,6 +186,9 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 			writeDHListingMutationError(w, result.Error)
 			return
 		}
+		if writeDHInventoryRecreateConfirmation(w, result.Error) {
+			return
+		}
 		if errors.Is(result.Error, dhlisting.ErrPSAKeysExhausted) {
 			h.logger.Warn(r.Context(), "dh listing: PSA keys exhausted — deferring",
 				observability.Err(result.Error), observability.String("purchaseId", purchaseID))
@@ -189,6 +211,9 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 			var nonMutation *inventory.DHNonMutationError
 			if errors.As(certErr, &nonMutation) {
 				writeDHListingMutationError(w, certErr)
+				return
+			}
+			if writeDHInventoryRecreateConfirmation(w, certErr) {
 				return
 			}
 			h.logger.Warn(r.Context(), "dh listing: per-cert failure",

@@ -219,6 +219,18 @@ func (a *InventoryAdapter) UpdateInventoryStatus(ctx context.Context, inventoryI
 	return resp.ListingPriceCents, nil
 }
 
+func (a *InventoryAdapter) DeleteInventory(ctx context.Context, inventoryID int) error {
+	deleter, ok := a.client.(interface {
+		DeleteInventory(context.Context, int) error
+	})
+	if !ok {
+		return fmt.Errorf("DH inventory delete is unavailable")
+	}
+	return deleter.DeleteInventory(ctx, inventoryID)
+}
+
+var _ dhlisting.DHInventoryDeleter = (*InventoryAdapter)(nil)
+
 func (a *InventoryAdapter) SyncChannels(ctx context.Context, inventoryID int, channels []string) error {
 	resp, err := a.client.SyncChannels(ctx, inventoryID, channels)
 	if err != nil {
@@ -327,9 +339,11 @@ func (a *InventoryLookupAdapter) LookupInventoryByCert(ctx context.Context, cert
 		for _, item := range resp.Items {
 			if item.CertNumber == certNumber {
 				return dhlisting.DHInventoryObservation{
-					Found:       true,
-					InventoryID: item.DHInventoryID,
-					Status:      item.Status,
+					Found:         true,
+					InventoryID:   item.DHInventoryID,
+					Status:        item.Status,
+					MarketOrderID: item.MarketOrderID,
+					ChannelCount:  len(item.Channels),
 				}, nil
 			}
 		}

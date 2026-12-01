@@ -149,9 +149,18 @@ type DHInventoryLister interface {
 }
 
 type DHInventoryObservation struct {
-	Found       bool
-	InventoryID int
-	Status      string
+	Found         bool
+	InventoryID   int
+	Status        string
+	MarketOrderID int
+	ChannelCount  int
+}
+
+// DHInventoryDeleter removes an inventory item after an operator-confirmed
+// server-error recovery. The listing coordinator still owns the surrounding
+// journal and local reset.
+type DHInventoryDeleter interface {
+	DeleteInventory(ctx context.Context, inventoryID int) error
 }
 
 // DHInventoryLookup verifies the authoritative DH target for a cert before

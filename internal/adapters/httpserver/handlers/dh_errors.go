@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
+	"github.com/guarzo/slabledger/internal/domain/inventory"
 )
 
 // dhErrorStatus inspects err for an *httpx.UpstreamError and maps it to an
@@ -20,6 +21,18 @@ import (
 //   - DH 5xx → 502. DH is broken or unreachable.
 //   - Anything else (no UpstreamError in the chain — network, timeout, parse
 //     failure) → 502 with the raw error message.
+func writeDHInventoryRecreateConfirmation(w http.ResponseWriter, err error) bool {
+	var retry *inventory.DHListingPatchRetryError
+	if !errors.As(err, &retry) || !retry.RecreateEligible {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error": "DH couldn't list this item. Re-create it on DH and list?",
+		"code":  "dh_inventory_recreate_confirmation_required",
+	})
+	return true
+}
+
 func dhErrorStatus(err error) (int, string) {
 	var ue *httpx.UpstreamError
 	if errors.As(err, &ue) {

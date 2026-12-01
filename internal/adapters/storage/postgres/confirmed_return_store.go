@@ -90,6 +90,9 @@ func sameSale(a, b *string) bool { return (a == nil && b == nil) || (a != nil &&
 func episodeTargetMatches(e *inventory.ConfirmedReturnEpisode, p *inventory.Purchase) bool {
 	return e.DHInventoryID == p.DHInventoryID && e.CertNumber == p.CertNumber && e.Grader == p.Grader
 }
+func episodeCaptureMatches(e *inventory.ConfirmedReturnEpisode, purchaseID string) bool {
+	return e != nil && e.CapturedPurchaseID == purchaseID
+}
 
 // ResolveReturn performs lifecycle/CAS resolution without creating an episode.
 // The service uses it before dispatch and initial read-only remote preflight.
@@ -114,7 +117,7 @@ func (s *ConfirmedReturnStore) ResolveReturn(ctx context.Context, id string, req
 		// operationId is optional: an identical completed body still identifies its
 		// historical episode after a different persisted sale starts a newer one.
 		// Keep current sale/attempt/latest hold from returnState, not the old episode.
-		completed, e := scanReturn(executor(ctx, s.db).QueryRowContext(ctx, `SELECT `+episodeColumns+` FROM confirmed_dh_returns WHERE state='completed' AND grader=$1 AND cert_number=$2 AND dh_inventory_id=$3 AND captured_sale_id IS NOT DISTINCT FROM $4::text ORDER BY created_at DESC,id DESC LIMIT 1`, p.Grader, p.CertNumber, p.DHInventoryID, req.ExpectedSaleID))
+		completed, e := scanReturn(executor(ctx, s.db).QueryRowContext(ctx, `SELECT `+episodeColumns+` FROM confirmed_dh_returns WHERE state='completed' AND captured_purchase_id=$1 AND grader=$2 AND cert_number=$3 AND dh_inventory_id=$4 AND captured_sale_id IS NOT DISTINCT FROM $5::text ORDER BY created_at DESC,id DESC LIMIT 1`, id, p.Grader, p.CertNumber, p.DHInventoryID, req.ExpectedSaleID))
 		if e != nil {
 			return nil, e
 		}
@@ -134,6 +137,13 @@ func (s *ConfirmedReturnStore) ResolveReturn(ctx context.Context, id string, req
 		}
 	}
 	e := state.Operation
+	if req.RepushIfReturnRejected && e != nil && e.State == "completed" && !episodeCaptureMatches(e, id) {
+		// A confirmed in-hand listing is a probe of a new sold cycle. Preserve
+		// retained-return holds globally, but do not replay a completed episode
+		// captured by a different, deleted purchase in this probe.
+		state.Operation = nil
+		e = nil
+	}
 	if inventory.CompletedByRepush(e) {
 		state.Operation = nil
 		e = nil

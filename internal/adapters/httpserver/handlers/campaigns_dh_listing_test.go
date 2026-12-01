@@ -39,6 +39,7 @@ func TestHandleListPurchaseOnDHAttemptGate(t *testing.T) {
 		name          string
 		startedAt     time.Time
 		confirm       bool
+		retryable     bool
 		wantStatus    int
 		wantCode      string
 		wantListCalls int
@@ -47,6 +48,10 @@ func TestHandleListPurchaseOnDHAttemptGate(t *testing.T) {
 		{
 			name: "fresh attempt blocks", startedAt: time.Now().Add(-time.Minute),
 			wantStatus: http.StatusConflict, wantCode: "dh_mutation_in_flight",
+		},
+		{
+			name: "stale retryable list replaces permission in this click", startedAt: time.Now().Add(-10 * time.Minute), retryable: true,
+			wantStatus: http.StatusOK, wantListCalls: 1, wantConfirmed: true,
 		},
 		{
 			name: "stale attempt asks for confirmation", startedAt: time.Now().Add(-10 * time.Minute),
@@ -70,8 +75,10 @@ func TestHandleListPurchaseOnDHAttemptGate(t *testing.T) {
 			}}
 			state := &mocks.ConfirmedReturnServiceMock{GetReturnStateFn: func(context.Context, string) (*inventory.ConfirmedReturnState, error) {
 				return &inventory.ConfirmedReturnState{
-					Purchase:         purchase,
-					PrecedingAttempt: &inventory.DHMutationAttempt{ID: "attempt-1", StartedAt: tt.startedAt},
+					Purchase: purchase,
+					PrecedingAttempt: &inventory.DHMutationAttempt{
+						ID: "attempt-1", Kind: "list", Phase: "intake_patch_sync", StartedAt: tt.startedAt, Retryable: tt.retryable,
+					},
 				}, nil
 			}}
 			h := NewCampaignsHandler(
@@ -107,6 +114,110 @@ func TestHandleListPurchaseOnDHAttemptGate(t *testing.T) {
 				t.Errorf("list calls = %d, want %d", listCalls, tt.wantListCalls)
 			}
 		})
+	}
+}
+
+func TestHandleListPurchaseOnDHRejectsRecreateWithoutPersistedServerFailure(t *testing.T) {
+	const purchaseID = "p-recreate-unqualified"
+	received := "2026-04-16T00:00:00Z"
+	purchase := &inventory.Purchase{
+		ID: purchaseID, CertNumber: "69007166", ReceivedAt: &received,
+		DHInventoryID: 647476, DHStatus: inventory.DHStatusInStock, ReviewedPriceCents: 32100,
+	}
+	listCalls := 0
+	listing := &mocks.MockDHListingService{ListPurchasesFn: func(context.Context, []string) dhlisting.DHListingResult {
+		listCalls++
+		return dhlisting.DHListingResult{Listed: 1, Total: 1}
+	}}
+	returns := &mocks.ConfirmedReturnServiceMock{GetReturnStateFn: func(context.Context, string) (*inventory.ConfirmedReturnState, error) {
+		return &inventory.ConfirmedReturnState{
+			Purchase: purchase,
+			PrecedingAttempt: &inventory.DHMutationAttempt{
+				Kind: "list", Phase: "intake_patch_sync", Retryable: true,
+			},
+		}, nil
+	}}
+	h := NewCampaignsHandler(
+		&mocks.MockInventoryService{GetPurchaseFn: func(context.Context, string) (*inventory.Purchase, error) { return purchase, nil }},
+		nil, nil, nil, mocks.NewMockLogger(), nil,
+		WithConfirmedReturnService(returns), WithDHListingService(listing),
+	)
+	req := httptest.NewRequest(http.MethodPost, "/api/purchases/"+purchaseID+"/list-on-dh?confirmDHRecreate=true", nil)
+	req.SetPathValue("purchaseId", purchaseID)
+	rec := httptest.NewRecorder()
+
+	h.HandleListPurchaseOnDH(rec, req)
+
+	if rec.Code != http.StatusConflict || listCalls != 0 || !strings.Contains(rec.Body.String(), `"code":"dh_inventory_recreate_precondition_failed"`) {
+		t.Fatalf("status/body/list calls = %d/%s/%d", rec.Code, rec.Body.String(), listCalls)
+	}
+}
+
+func TestHandleListPurchaseOnDHPromptsToRecreateAfterDHServerFailure(t *testing.T) {
+	const purchaseID = "p-recreate"
+	received := "2026-04-16T00:00:00Z"
+	purchase := &inventory.Purchase{
+		ID: purchaseID, CertNumber: "69007166", ReceivedAt: &received,
+		DHInventoryID: 647476, DHStatus: inventory.DHStatusInStock, ReviewedPriceCents: 32100,
+	}
+	listing := &mocks.MockDHListingService{ListPurchasesFn: func(context.Context, []string) dhlisting.DHListingResult {
+		return dhlisting.DHListingResult{FailedCerts: map[string]error{
+			purchase.CertNumber: &inventory.DHListingPatchRetryError{
+				Cause:            &httpx.UpstreamError{Provider: "dh", StatusCode: http.StatusInternalServerError, Message: "provider failed"},
+				RecreateEligible: true,
+			},
+		}}
+	}}
+	returns := &mocks.ConfirmedReturnServiceMock{GetReturnStateFn: func(context.Context, string) (*inventory.ConfirmedReturnState, error) {
+		return &inventory.ConfirmedReturnState{Purchase: purchase}, nil
+	}}
+	h := NewCampaignsHandler(
+		&mocks.MockInventoryService{GetPurchaseFn: func(context.Context, string) (*inventory.Purchase, error) { return purchase, nil }},
+		nil, nil, nil, mocks.NewMockLogger(), nil,
+		WithConfirmedReturnService(returns), WithDHListingService(listing),
+	)
+	req := httptest.NewRequest(http.MethodPost, "/api/purchases/"+purchaseID+"/list-on-dh", nil)
+	req.SetPathValue("purchaseId", purchaseID)
+	rec := httptest.NewRecorder()
+
+	h.HandleListPurchaseOnDH(rec, req)
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"dh_inventory_recreate_confirmation_required"`) {
+		t.Fatalf("status/body = %d/%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandleListPurchaseOnDHReportsReplayConflictBeforeRecreatePrompt(t *testing.T) {
+	const purchaseID = "p-recreate-conflict"
+	received := "2026-04-16T00:00:00Z"
+	purchase := &inventory.Purchase{
+		ID: purchaseID, CertNumber: "69007166", ReceivedAt: &received,
+		DHInventoryID: 647476, DHStatus: inventory.DHStatusInStock, ReviewedPriceCents: 32100,
+	}
+	listing := &mocks.MockDHListingService{ListPurchasesFn: func(context.Context, []string) dhlisting.DHListingResult {
+		return dhlisting.DHListingResult{FailedCerts: map[string]error{
+			purchase.CertNumber: &inventory.DHListingPatchRetryError{
+				Cause:            inventory.NewReturnConflict("identity_conflict", "prepared listing request changed"),
+				RecreateEligible: true,
+			},
+		}}
+	}}
+	returns := &mocks.ConfirmedReturnServiceMock{GetReturnStateFn: func(context.Context, string) (*inventory.ConfirmedReturnState, error) {
+		return &inventory.ConfirmedReturnState{Purchase: purchase}, nil
+	}}
+	h := NewCampaignsHandler(
+		&mocks.MockInventoryService{GetPurchaseFn: func(context.Context, string) (*inventory.Purchase, error) { return purchase, nil }},
+		nil, nil, nil, mocks.NewMockLogger(), nil,
+		WithConfirmedReturnService(returns), WithDHListingService(listing),
+	)
+	req := httptest.NewRequest(http.MethodPost, "/api/purchases/"+purchaseID+"/list-on-dh", nil)
+	req.SetPathValue("purchaseId", purchaseID)
+	rec := httptest.NewRecorder()
+
+	h.HandleListPurchaseOnDH(rec, req)
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"identity_conflict"`) || strings.Contains(rec.Body.String(), "re-create") {
+		t.Fatalf("status/body = %d/%s", rec.Code, rec.Body.String())
 	}
 }
 

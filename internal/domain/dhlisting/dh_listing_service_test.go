@@ -143,6 +143,7 @@ func (m *mutatingResetter) ResetDHFieldsForRepushDueToDelete(context.Context, st
 
 type recordingLister struct {
 	inventoryIDs []int
+	deletedIDs   []int
 }
 
 func (m *recordingLister) UpdateInventoryStatus(_ context.Context, inventoryID int, _ inventory.DHInventoryStatusUpdate) (int, error) {
@@ -151,6 +152,10 @@ func (m *recordingLister) UpdateInventoryStatus(_ context.Context, inventoryID i
 }
 
 func (m *recordingLister) SyncChannels(context.Context, int, []string) error { return nil }
+func (m *recordingLister) DeleteInventory(_ context.Context, inventoryID int) error {
+	m.deletedIDs = append(m.deletedIDs, inventoryID)
+	return nil
+}
 
 type mockEventRecorder struct {
 	events []dhevents.Event
@@ -902,6 +907,78 @@ func TestExplicitListPatchesWhenLocalStatusIsInStockButDHIsListed(t *testing.T) 
 	}
 	if len(lister.inventoryIDs) != 1 || lister.inventoryIDs[0] != 42 {
 		t.Fatalf("PATCH inventory IDs = %v, want [42]", lister.inventoryIDs)
+	}
+}
+
+func TestExplicitListRecreatesUnchangedInventoryAfterConfirmedServerFailure(t *testing.T) {
+	const cert = "69007166"
+	purchase := &inventory.Purchase{
+		ID: "p-recreate", CertNumber: cert, Grader: "PSA", DHInventoryID: 647476,
+		DHCardID: 8289, DHStatus: inventory.DHStatusInStock, DHPushStatus: inventory.DHPushStatusMatched,
+		ReviewedPriceCents: 32100,
+	}
+	lookup := &mockPurchaseLookup{purchases: map[string]*inventory.Purchase{cert: purchase}}
+	remote := &mockInventoryLookup{observation: DHInventoryObservation{
+		Found: true, InventoryID: 647476, Status: inventory.DHStatusInStock,
+	}}
+	resetter := &mutatingResetter{purchase: purchase}
+	importer := &countingImporter{results: []DHPSAImportResult{{
+		CertNumber: cert, DHCardID: 8289, DHInventoryID: 746100,
+		Resolution: PSAImportStatusMatched, DHStatus: inventory.DHStatusInStock,
+	}}}
+	lister := &recordingLister{}
+	fields := &mockFieldsUpdater{}
+	svc := newTestService(t, lookup,
+		WithDHListingLister(lister), WithDHListingInventoryLookup(remote),
+		WithDHListingResetter(resetter), WithDHListingPSAImporter(importer),
+		WithDHListingFieldsUpdater(fields),
+	)
+
+	result := svc.(ExplicitListingService).ListPurchaseExplicit(
+		WithDHInventoryRecreateConfirmation(context.Background()), purchase.ID, cert, "",
+	)
+
+	if result.Listed != 1 || result.FailedCerts != nil {
+		t.Fatalf("listing result = %+v, failures=%v", result, result.FailedCerts)
+	}
+	if len(lister.deletedIDs) != 1 || lister.deletedIDs[0] != 647476 {
+		t.Fatalf("deleted inventory IDs = %v, want [647476]", lister.deletedIDs)
+	}
+	if resetter.calls != 1 || importer.calls != 1 {
+		t.Fatalf("reset/import calls = %d/%d, want 1/1", resetter.calls, importer.calls)
+	}
+	if len(lister.inventoryIDs) != 1 || lister.inventoryIDs[0] != 746100 {
+		t.Fatalf("listed inventory IDs = %v, want [746100]", lister.inventoryIDs)
+	}
+}
+
+func TestExplicitListRecreateRefusesChangedDHInventory(t *testing.T) {
+	const cert = "69007166"
+	purchase := &inventory.Purchase{
+		ID: "p-changed", CertNumber: cert, DHInventoryID: 647476,
+		DHStatus: inventory.DHStatusInStock, ReviewedPriceCents: 32100,
+	}
+	lookup := &mockPurchaseLookup{purchases: map[string]*inventory.Purchase{cert: purchase}}
+	remote := &mockInventoryLookup{observation: DHInventoryObservation{
+		Found: true, InventoryID: 647476, Status: inventory.DHStatusInStock, MarketOrderID: 99,
+	}}
+	lister := &recordingLister{}
+	svc := newTestService(t, lookup,
+		WithDHListingLister(lister), WithDHListingInventoryLookup(remote),
+		WithDHListingResetter(&mutatingResetter{purchase: purchase}), WithDHListingPSAImporter(&countingImporter{}),
+	)
+
+	result := svc.(ExplicitListingService).ListPurchaseExplicit(
+		WithDHInventoryRecreateConfirmation(context.Background()), purchase.ID, cert, "",
+	)
+
+	failure := result.FailedCerts[cert]
+	var rejection *inventory.DHNonMutationError
+	if !errors.As(failure, &rejection) || rejection.Code != "dh_inventory_recreate_precondition_failed" {
+		t.Fatalf("failure = %v", failure)
+	}
+	if len(lister.deletedIDs) != 0 {
+		t.Fatalf("changed inventory deleted: %v", lister.deletedIDs)
 	}
 }
 

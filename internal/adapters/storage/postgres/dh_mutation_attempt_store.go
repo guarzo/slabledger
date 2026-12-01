@@ -12,11 +12,11 @@ import (
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 )
 
-const attemptColumns = `id,captured_purchase_id,dh_inventory_id,cert_number,grader,kind,phase,idempotency_key,payload_identity,COALESCE(return_operation_id,''),started_at,settled_at,outcome,retry_not_before,listing_retryable`
+const attemptColumns = `id,captured_purchase_id,dh_inventory_id,cert_number,grader,kind,phase,idempotency_key,payload_identity,COALESCE(return_operation_id,''),started_at,settled_at,outcome,retry_not_before,listing_retryable,listing_recreate_allowed`
 
 func scanAttempt(row scanner) (*inventory.DHMutationAttempt, error) {
 	var a inventory.DHMutationAttempt
-	err := row.Scan(&a.ID, &a.CapturedPurchaseID, &a.DHInventoryID, &a.CertNumber, &a.Grader, &a.Kind, &a.Phase, &a.Key, &a.PayloadIdentity, &a.ReturnOperationID, &a.StartedAt, &a.SettledAt, &a.Outcome, &a.RetryNotBefore, &a.Retryable)
+	err := row.Scan(&a.ID, &a.CapturedPurchaseID, &a.DHInventoryID, &a.CertNumber, &a.Grader, &a.Kind, &a.Phase, &a.Key, &a.PayloadIdentity, &a.ReturnOperationID, &a.StartedAt, &a.SettledAt, &a.Outcome, &a.RetryNotBefore, &a.Retryable, &a.RecreateAllowed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -35,7 +35,7 @@ func (s *ConfirmedReturnStore) abandonStaleListingAttempt(ctx context.Context, o
 	if !confirmed {
 		return inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?")
 	}
-	result, err := executor(ctx, s.db).ExecContext(ctx, `UPDATE dh_mutation_attempts SET outcome='abandoned',settled_at=clock_timestamp(),listing_retryable=false,receipt='abandoned by user after stale attempt confirmation' WHERE id=$1 AND outcome='open' AND started_at<=clock_timestamp()-($2::bigint * interval '1 millisecond')`, open.ID, inventory.StaleDHMutationAfter.Milliseconds())
+	result, err := executor(ctx, s.db).ExecContext(ctx, `UPDATE dh_mutation_attempts SET outcome='abandoned',settled_at=clock_timestamp(),listing_retryable=false,listing_recreate_allowed=false,receipt='abandoned by user after stale attempt confirmation' WHERE id=$1 AND outcome='open' AND started_at<=clock_timestamp()-($2::bigint * interval '1 millisecond')`, open.ID, inventory.StaleDHMutationAfter.Milliseconds())
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,11 @@ func (s *ConfirmedReturnStore) PrepareDHMutation(ctx context.Context, id string,
 	open := state.PrecedingAttempt
 	if open != nil {
 		explicitList := req.AllowListingReplay && req.Kind == "list" && req.Phase == "intake_patch_sync" && req.Key == "" && req.ReturnOperationID == ""
-		if explicitList {
+		if explicitList && req.ReplaceFailedListing {
+			if !open.Retryable || !open.RecreateAllowed {
+				return nil, inventory.NewReturnConflict("dh_inventory_recreate_precondition_failed", "the prior DH failure did not authorize inventory replacement")
+			}
+		} else if explicitList {
 			if err := s.abandonStaleListingAttempt(ctx, open, req.AbandonStaleListingAttempt); err != nil {
 				return nil, err
 			}
@@ -106,7 +110,7 @@ func (s *ConfirmedReturnStore) PrepareDHMutation(ctx context.Context, id string,
 			if err := s.assertAllowedExcept(ctx, id, true, open.ID); err != nil {
 				return nil, err
 			}
-			if _, err := executor(ctx, s.db).ExecContext(ctx, "UPDATE dh_mutation_attempts SET listing_retryable=false WHERE id=$1", open.ID); err != nil {
+			if _, err := executor(ctx, s.db).ExecContext(ctx, "UPDATE dh_mutation_attempts SET listing_retryable=false,listing_recreate_allowed=false WHERE id=$1", open.ID); err != nil {
 				return nil, err
 			}
 			open.Retryable = false

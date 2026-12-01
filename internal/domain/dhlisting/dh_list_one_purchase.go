@@ -128,7 +128,8 @@ func (s *dhListingService) listOnePurchase(ctx context.Context, p *inventory.Pur
 			}
 		}
 		if s.mutationRequired && !pushedInline && !apperrors.HasErrorCode(err, apperrors.ErrCodeProviderNotFound) {
-			err = &inventory.DHListingPatchRetryError{Cause: err}
+			var serverErr *inventory.DHListingServerError
+			err = &inventory.DHListingPatchRetryError{Cause: err, RecreateEligible: errors.As(err, &serverErr)}
 		}
 		return s.handleStatusUpdateFailure(ctx, p, err)
 	}

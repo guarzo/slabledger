@@ -43,6 +43,23 @@ it('returns a confirmed sold item to stock and lists it in the same click', asyn
   expect(fetcher.mock.calls[1][0]).toBe('/api/purchases/purchase%2F1/list-on-dh?confirmDHSold=true');
 });
 
+it('confirms a failed DH listing, then recreates the inventory in the same click', async () => {
+  const client = new APIClient('/api');
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      error: "DH couldn't list this item. Re-create it on DH and list?",
+      code: 'dh_inventory_recreate_confirmation_required',
+    }), { status: 409 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ listed: 1, synced: 1, skipped: 0, total: 1 }), { status: 200 }));
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  vi.stubGlobal('fetch', fetcher);
+
+  await expect(client.listPurchaseOnDH('purchase/1')).resolves.toEqual({ listed: 1, synced: 1, skipped: 0, total: 1 });
+
+  expect(confirm).toHaveBeenCalledWith("DH couldn't list this item. Re-create it on DH and list?");
+  expect(fetcher.mock.calls[1][0]).toBe('/api/purchases/purchase%2F1/list-on-dh?confirmDHRecreate=true');
+});
+
 it('does not prompt again when a confirmed sold retry still reports sold', async () => {
   const client = new APIClient('/api');
   const sold = () => Promise.resolve(new Response(JSON.stringify({
