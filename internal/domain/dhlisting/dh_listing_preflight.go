@@ -30,7 +30,7 @@ func (s *dhListingService) reconcileExplicitInventoryTarget(ctx context.Context,
 	if observed.Found && observed.Status == inventory.DHStatusSold {
 		return inventory.NewDHNonMutationError(
 			"dh_inventory_sold",
-			"DH reports this card as sold. It was not listed again; record the sale in SlabLedger.",
+			"DH shows this card as sold. You have it: return it to stock on DH and list?",
 			nil,
 		)
 	}

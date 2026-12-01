@@ -16,6 +16,24 @@ func TestConfirmedReturnCanonicalOrder(t *testing.T) {
 		t.Run(tt.order, func(t *testing.T) { require.Equal(t, tt.valid, inventory.IsCanonicalExternalOrder(tt.order)) })
 	}
 }
+func TestCompletedByRepushRequiresDefinitiveFallbackMarker(t *testing.T) {
+	tests := []struct {
+		name string
+		ep   *inventory.ConfirmedReturnEpisode
+		want bool
+	}{
+		{"nil", nil, false},
+		{"missing active sale", &inventory.ConfirmedReturnEpisode{State: "completed", LastError: &inventory.ReturnFailure{Code: "sale_attribution_missing"}}, true},
+		{"inventory missing", &inventory.ConfirmedReturnEpisode{State: "completed", LastError: &inventory.ReturnFailure{Code: "inventory_not_found"}}, true},
+		{"ambiguous sale", &inventory.ConfirmedReturnEpisode{State: "completed", LastError: &inventory.ReturnFailure{Code: "sale_attribution_ambiguous"}}, false},
+		{"returned receipt", &inventory.ConfirmedReturnEpisode{State: "completed", ReturnedOrderID: "ext-1", LastError: &inventory.ReturnFailure{Code: "sale_attribution_missing"}}, false},
+		{"pending", &inventory.ConfirmedReturnEpisode{State: "conflicted", LastError: &inventory.ReturnFailure{Code: "sale_attribution_missing"}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { require.Equal(t, tt.want, inventory.CompletedByRepush(tt.ep)) })
+	}
+}
+
 func TestConfirmedReturnDTOExcludesKeys(t *testing.T) {
 	state := inventory.ConfirmedReturnState{Operation: &inventory.ConfirmedReturnEpisode{ID: "op", Key: "private-return-key", ObservedReceipt: &inventory.DHReturnResult{DHInventoryID: 364577, ItemStatus: "in_stock", ExternalSaleID: 848, Restored: false}}, Sale: &inventory.Sale{ID: "sale", DHIdempotencyKey: "private-sale-key"}, PrecedingAttempt: &inventory.DHMutationAttempt{ID: "attempt", Key: "private-attempt-key", PayloadIdentity: "private-request"}}
 	b, err := json.Marshal(state)

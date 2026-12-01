@@ -46,10 +46,10 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 		writeError(w, http.StatusConflict, "Purchase already listed on DH")
 		return
 	}
-	// When the item has an inventory ID, it must be in_stock to transition
-	// to listed. When it doesn't, the listing service will do an inline
-	// match + push first (for DHPushStatusPending items), then list.
-	if p.DHInventoryID != 0 && p.DHStatus != inventory.DHStatusInStock {
+	// A local sold marker is allowed through so explicit-list preflight can
+	// distinguish an in-hand stale DH sale from ordinary invalid local state.
+	// It remains non-mutating until the user confirms the sold recovery.
+	if p.DHInventoryID != 0 && p.DHStatus != inventory.DHStatusInStock && p.DHStatus != inventory.DHStatusSold {
 		writeError(w, http.StatusConflict, "Purchase is not in_stock on DH")
 		return
 	}
@@ -81,6 +81,10 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 	}
 
 	var operationID string
+	if r.URL.Query().Get("confirmDHSold") == "true" && !inventory.DHDependenciesPresent(h.confirmedReturns) {
+		writeError(w, http.StatusServiceUnavailable, "DH sold-inventory recovery is unavailable")
+		return
+	}
 	if inventory.DHDependenciesPresent(h.confirmedReturns) {
 		state, e := h.confirmedReturns.GetReturnState(r.Context(), purchaseID)
 		if e != nil {
@@ -101,6 +105,28 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 				return
 			}
 			r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
+		}
+		if r.URL.Query().Get("confirmDHSold") == "true" {
+			if requireUser(w, r) == nil {
+				return
+			}
+			state, e = h.confirmedReturns.ConfirmReturn(r.Context(), purchaseID, inventory.ConfirmReturnRequest{
+				ReturnConfirmed: true,
+				ExpectedSaleID:  state.ExpectedSaleID,
+				ExpectedTarget: &inventory.ReturnTargetIdentity{
+					DHInventoryID: p.DHInventoryID, CertNumber: p.CertNumber, Grader: p.Grader,
+				},
+				RepushIfReturnRejected: true,
+			})
+			if e != nil {
+				writeConfirmedReturnError(w, e)
+				return
+			}
+			if state == nil || state.Purchase == nil {
+				writeError(w, http.StatusServiceUnavailable, "Sold inventory recovery state unavailable")
+				return
+			}
+			p = state.Purchase
 		}
 		if state.AwaitingListing {
 			if requireUser(w, r) == nil {

@@ -125,24 +125,40 @@ proto.dismissAISuggestion = async function (this: APIClient, purchaseId: string)
 
 proto.listPurchaseOnDH = async function (this: APIClient, purchaseId: string): Promise<{ listed: number; synced: number; skipped: number; total: number }> {
   const endpoint = `${this.baseURL}/purchases/${encodeURIComponent(purchaseId)}/list-on-dh`;
-  const list = async (confirmed = false) => {
+  const confirmed = { stale: false, sold: false };
+  const list = async () => {
+    const query = new URLSearchParams();
+    if (confirmed.stale) query.set('confirmStaleAttempt', 'true');
+    if (confirmed.sold) query.set('confirmDHSold', 'true');
+    const suffix = query.size ? `?${query}` : '';
     // An uncertain response may have dispatched to DH. Never automatically
     // replay this unkeyed mutation; the server retains an attempt for review.
     const response = await this.fetchWithRetry(
-      `${endpoint}${confirmed ? '?confirmStaleAttempt=true' : ''}`,
+      `${endpoint}${suffix}`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' } },
       this.maxRetries,
       { timeoutMs: 90_000 },
     );
     return response.json() as Promise<{ listed: number; synced: number; skipped: number; total: number }>;
   };
-  try {
-    return await list();
-  } catch (err) {
-    if (!isAPIError(err) || err.code !== 'stale_dh_attempt_confirmation_required') throw err;
-    const message = err.data?.error || 'An earlier DH attempt on this card never finished. Clear it and list now?';
-    if (typeof window === 'undefined' || !window.confirm(message)) throw err;
-    return list(true);
+  for (;;) {
+    try {
+      return await list();
+    } catch (err) {
+      if (!isAPIError(err)) throw err;
+      const message = err.data?.error;
+      if (err.code === 'stale_dh_attempt_confirmation_required') {
+        if (confirmed.stale || typeof window === 'undefined' || !window.confirm(message || 'An earlier DH attempt on this card never finished. Clear it and list now?')) throw err;
+        confirmed.stale = true;
+        continue;
+      }
+      if (err.code === 'dh_inventory_sold') {
+        if (confirmed.sold || typeof window === 'undefined' || !window.confirm(message || 'DH shows this card as sold. You have it: return it to stock on DH and list?')) throw err;
+        confirmed.sold = true;
+        continue;
+      }
+      throw err;
+    }
   }
 };
 

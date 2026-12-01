@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
+	"github.com/guarzo/slabledger/internal/adapters/httpserver/middleware"
+	"github.com/guarzo/slabledger/internal/domain/auth"
 	"github.com/guarzo/slabledger/internal/domain/dhlisting"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/testutil/mocks"
@@ -105,6 +107,62 @@ func TestHandleListPurchaseOnDHAttemptGate(t *testing.T) {
 				t.Errorf("list calls = %d, want %d", listCalls, tt.wantListCalls)
 			}
 		})
+	}
+}
+
+func TestHandleListPurchaseOnDHRecoversSoldInventoryBeforeListing(t *testing.T) {
+	const purchaseID = "p-sold-in-hand"
+	received := "2026-04-16T00:00:00Z"
+	purchase := &inventory.Purchase{
+		ID: purchaseID, CertNumber: "162266257", Grader: "PSA", ReceivedAt: &received,
+		DHInventoryID: 467301, DHStatus: inventory.DHStatusSold, ReviewedPriceCents: 50000,
+	}
+	serverSaleID := "server-sale"
+	returnCalls := 0
+	listCalls := 0
+	returns := &mocks.ConfirmedReturnServiceMock{
+		ConfirmReturnFn: func(_ context.Context, id string, req inventory.ConfirmReturnRequest) (*inventory.ConfirmedReturnState, error) {
+			returnCalls++
+			if id != purchaseID || !req.ReturnConfirmed || !req.RepushIfReturnRejected {
+				t.Fatalf("return request = id %q, %+v", id, req)
+			}
+			if req.ExpectedSaleID == nil || *req.ExpectedSaleID != serverSaleID {
+				t.Fatalf("return sale CAS = %v, want %q", req.ExpectedSaleID, serverSaleID)
+			}
+			if req.ExpectedTarget == nil || req.ExpectedTarget.DHInventoryID != purchase.DHInventoryID {
+				t.Fatalf("return target = %+v", req.ExpectedTarget)
+			}
+			purchase.DHStatus = inventory.DHStatusInStock
+			return &inventory.ConfirmedReturnState{Purchase: purchase}, nil
+		},
+		GetReturnStateFn: func(context.Context, string) (*inventory.ConfirmedReturnState, error) {
+			return &inventory.ConfirmedReturnState{Purchase: purchase, ExpectedSaleID: &serverSaleID}, nil
+		},
+	}
+	listing := &mocks.MockDHListingService{ListPurchasesFn: func(context.Context, []string) dhlisting.DHListingResult {
+		listCalls++
+		if purchase.DHStatus != inventory.DHStatusInStock {
+			t.Fatalf("listed before sold recovery completed: %s", purchase.DHStatus)
+		}
+		return dhlisting.DHListingResult{Listed: 1, Synced: 1, Total: 1}
+	}}
+	h := NewCampaignsHandler(
+		&mocks.MockInventoryService{GetPurchaseFn: func(context.Context, string) (*inventory.Purchase, error) { return purchase, nil }},
+		nil, nil, nil, mocks.NewMockLogger(), nil,
+		WithConfirmedReturnService(returns), WithDHListingService(listing),
+	)
+	req := httptest.NewRequest(http.MethodPost, "/api/purchases/"+purchaseID+"/list-on-dh?confirmDHSold=true", nil)
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserContextKey, &auth.User{Username: "owner"}))
+	req.SetPathValue("purchaseId", purchaseID)
+	rec := httptest.NewRecorder()
+
+	h.HandleListPurchaseOnDH(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if returnCalls != 1 || listCalls != 1 {
+		t.Fatalf("return/list calls = %d/%d, want 1/1", returnCalls, listCalls)
 	}
 }
 

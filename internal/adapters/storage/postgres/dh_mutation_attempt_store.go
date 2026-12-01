@@ -206,7 +206,7 @@ func (s *ConfirmedReturnStore) assertAllowedExcept(ctx context.Context, id strin
 	}
 	if e != nil {
 		// An unlinked/new target cannot escape a retained return hold or receipt.
-		if !episodeTargetMatches(e, p) && (!scope.warnedDelete || e.State != "completed") {
+		if !episodeTargetMatches(e, p) && !inventory.CompletedByRepush(e) && (!scope.warnedDelete || e.State != "completed") {
 			return inventory.NewReturnConflict("identity_conflict", "retained return target must be resolved before mutation")
 		}
 		if e.State != "completed" && e.ID != scope.returnID {
@@ -236,7 +236,7 @@ func (s *ConfirmedReturnStore) ApplyDHObservation(ctx context.Context, id string
 		if err != nil {
 			return err
 		}
-		if state.Purchase.DHInventoryID != target || fetchedAt.IsZero() || state.PrecedingAttempt != nil || state.AwaitingListing || (state.Operation != nil && (state.Operation.State != "completed" || !episodeTargetMatches(state.Operation, state.Purchase))) {
+		if state.Purchase.DHInventoryID != target || fetchedAt.IsZero() || state.PrecedingAttempt != nil || state.AwaitingListing || (state.Operation != nil && (state.Operation.State != "completed" || (!episodeTargetMatches(state.Operation, state.Purchase) && !inventory.CompletedByRepush(state.Operation)))) {
 			return nil
 		}
 		var stale bool

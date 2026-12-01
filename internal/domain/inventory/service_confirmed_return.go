@@ -25,6 +25,10 @@ type ConfirmedReturnService struct {
 	generateID func() string
 	logger     observability.Logger
 }
+type confirmedReturnRepusher interface {
+	PrepareSoldInventoryRepush(context.Context, string, string, ReturnTargetIdentity) (*ConfirmedReturnState, error)
+}
+
 type ConfirmedReturnOption func(*ConfirmedReturnService)
 
 func WithConfirmedReturnLogger(logger observability.Logger) ConfirmedReturnOption {
@@ -242,6 +246,20 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 		}
 		if e := s.repo.RecordReturnFailure(persist, id, ep.ID, failure, observed, conflicted); e != nil {
 			err = errors.Join(err, e)
+		}
+		if req.RepushIfReturnRejected && CanRepushAfterDHReturnRejection(remoteErr) {
+			repusher, ok := s.repo.(confirmedReturnRepusher)
+			if !ok {
+				err = errors.Join(err, NewReturnConflict("coordination_unavailable", "sold inventory re-push recovery is unavailable"))
+			} else {
+				target := ReturnTargetIdentity{DHInventoryID: ep.DHInventoryID, CertNumber: ep.CertNumber, Grader: ep.Grader}
+				fresh, repushErr := repusher.PrepareSoldInventoryRepush(persist, id, ep.ID, target)
+				if repushErr == nil {
+					fresh.Outcome = "repushed_for_listing"
+					return fresh, nil
+				}
+				err = errors.Join(err, repushErr)
+			}
 		}
 		fresh, e := s.repo.GetReturnState(persist, id)
 		if e == nil {
