@@ -223,14 +223,14 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 			}
 			finalizedFailure = returnFailure(remoteErr, phase)
 			if e := s.repo.SettleDHMutation(owned, id, attempt, DHMutationSettlement{Outcome: "rejected", Receipt: finalizedFailure.Code}); e != nil {
-				return e
+				return errors.Join(remoteErr, e)
 			}
 			if e := s.repo.RecordReturnFailure(owned, id, ep.ID, finalizedFailure, nil, true); e != nil {
-				return e
+				return errors.Join(remoteErr, e)
 			}
 			state, e = s.repo.GetReturnState(owned, id)
 			if e != nil {
-				return e
+				return errors.Join(remoteErr, e)
 			}
 			finalizedDefinitive = remoteErr
 			return nil
