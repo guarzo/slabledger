@@ -32,10 +32,11 @@ type ReturnTargetIdentity struct {
 // The HTTP boundary must independently require explicit expectedSaleId presence
 // and literal confirmation; nil represents explicit JSON null.
 type ConfirmReturnRequest struct {
-	ReturnConfirmed bool                  `json:"returnConfirmed"`
-	ExpectedSaleID  *string               `json:"expectedSaleId"`
-	ExpectedTarget  *ReturnTargetIdentity `json:"expectedTarget,omitempty"`
-	OperationID     string                `json:"operationId,omitempty"`
+	ReturnConfirmed        bool                  `json:"returnConfirmed"`
+	ExpectedSaleID         *string               `json:"expectedSaleId"`
+	ExpectedTarget         *ReturnTargetIdentity `json:"expectedTarget,omitempty"`
+	OperationID            string                `json:"operationId,omitempty"`
+	RepushIfReturnRejected bool                  `json:"-"`
 }
 type ReturnFailure struct {
 	Code    string `json:"code"`
@@ -60,9 +61,26 @@ type ConfirmedReturnEpisode struct {
 	LastError           *ReturnFailure  `json:"lastError,omitempty"`
 	ObservedReceipt     *DHReturnResult `json:"observedReceipt,omitempty"`
 }
+
+// CompletedByRepush identifies a terminal return episode whose keyed return
+// was definitively rejected and whose captured inventory link was replaced.
+// It is journal evidence, not a return receipt and not a new sale.
+func CompletedByRepush(e *ConfirmedReturnEpisode) bool {
+	if e == nil || e.State != "completed" || e.ReturnedOrderID != "" || e.ObservedReceipt != nil || e.LastError == nil {
+		return false
+	}
+	switch e.LastError.Code {
+	case "inventory_not_found", "sale_attribution_missing", "sale_not_active":
+		return true
+	default:
+		return false
+	}
+}
+
 type ConfirmedReturnState struct {
 	FailedListingDeleteAllowed bool                    `json:"failedListingDeleteAllowed,omitempty"`
 	Operation                  *ConfirmedReturnEpisode `json:"operation"`
+	RetainedOperation          *ConfirmedReturnEpisode `json:"-"`
 	ExpectedSaleID             *string                 `json:"expectedSaleId"`
 	AwaitingListing            bool                    `json:"awaitingListing"`
 	PrecedingAttempt           *DHMutationAttempt      `json:"precedingAttempt"`

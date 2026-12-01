@@ -25,6 +25,10 @@ type ConfirmedReturnService struct {
 	generateID func() string
 	logger     observability.Logger
 }
+type confirmedReturnRepusher interface {
+	PrepareSoldInventoryRepush(context.Context, string, string, ReturnTargetIdentity) (*ConfirmedReturnState, error)
+}
+
 type ConfirmedReturnOption func(*ConfirmedReturnService)
 
 func WithConfirmedReturnLogger(logger observability.Logger) ConfirmedReturnOption {
@@ -80,7 +84,10 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 			return nil
 		}
 		if a := state.PrecedingAttempt; a != nil && (state.Operation == nil || a.Kind != "return" || a.ReturnOperationID != state.Operation.ID) {
-			return NewReturnConflict("preceding_dh_mutation_uncertain", "preceding DH attempt "+a.ID+" ("+a.Kind+"/"+a.Phase+") is unresolved")
+			confirmedStaleList := req.RepushIfReturnRejected && StaleDHListingAttemptConfirmed(owned) && a.Kind == "list" && a.Phase == "intake_patch_sync" && IsStaleDHMutationAttempt(a, time.Now())
+			if !confirmedStaleList {
+				return NewReturnConflict("preceding_dh_mutation_uncertain", "preceding DH attempt "+a.ID+" ("+a.Kind+"/"+a.Phase+") is unresolved")
+			}
 		}
 		source, e := SelectReturnSource(state.Purchase, state.Sale)
 		if e != nil {
@@ -131,6 +138,10 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 				return e
 			}
 			if status == "in_stock" || status == "listed" {
+				if state.RetainedOperation != nil {
+					state.Operation = state.RetainedOperation
+					state.AwaitingListing = state.Operation.State == "completed" && state.Operation.ListingAuthorizedAt == nil
+				}
 				state.Outcome = "no_return_required"
 				return nil
 			}
@@ -181,6 +192,9 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 	var receipt *DHReturnResult
 	phase := "dispatch"
 	var remoteErr error
+	var finalizedDefinitive error
+	var finalizedFailure ReturnFailure
+	finalizeAttempted := false
 	err = s.scope.WithPurchaseMutation(ctx, id, func(owned context.Context) error {
 		current, e := s.repo.ResolveReturn(owned, id, req)
 		if e != nil {
@@ -203,7 +217,23 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 		}
 		receipt, remoteErr = s.remote.ReturnInventoryToStock(owned, ep.DHInventoryID, ep.Key)
 		if remoteErr != nil {
-			return remoteErr
+			finalizeAttempted = IsDefinitiveDHReturnRejection(remoteErr) && !attempt.Replaying
+			if !finalizeAttempted {
+				return remoteErr
+			}
+			finalizedFailure = returnFailure(remoteErr, phase)
+			if e := s.repo.SettleDHMutation(owned, id, attempt, DHMutationSettlement{Outcome: "rejected", Receipt: finalizedFailure.Code}); e != nil {
+				return errors.Join(remoteErr, e)
+			}
+			if e := s.repo.RecordReturnFailure(owned, id, ep.ID, finalizedFailure, nil, true); e != nil {
+				return errors.Join(remoteErr, e)
+			}
+			state, e = s.repo.GetReturnState(owned, id)
+			if e != nil {
+				return errors.Join(remoteErr, e)
+			}
+			finalizedDefinitive = remoteErr
+			return nil
 		}
 		phase = "response"
 		if e := validateReturnReceipt(ep, receipt); e != nil {
@@ -216,24 +246,29 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 		phase = "settlement"
 		return s.repo.SettleDHMutation(owned, id, attempt, DHMutationSettlement{Outcome: "succeeded", Receipt: fmt.Sprintf("ext-%d", receipt.ExternalSaleID)})
 	})
+	if err == nil && finalizedDefinitive != nil {
+		if req.RepushIfReturnRejected && CanRepushAfterDHReturnRejection(finalizedDefinitive) {
+			repusher, ok := s.repo.(confirmedReturnRepusher)
+			if !ok {
+				return state, errors.Join(finalizedDefinitive, NewReturnConflict("coordination_unavailable", "sold inventory re-push recovery is unavailable"))
+			}
+			target := ReturnTargetIdentity{DHInventoryID: ep.DHInventoryID, CertNumber: ep.CertNumber, Grader: ep.Grader}
+			fresh, repushErr := repusher.PrepareSoldInventoryRepush(ctx, id, ep.ID, target)
+			if repushErr == nil {
+				fresh.Outcome = "repushed_for_listing"
+				return fresh, nil
+			}
+			return state, errors.Join(finalizedDefinitive, repushErr)
+		}
+		s.log(ctx, id, ep, receipt, finalizedFailure.Phase, "failed", finalizedFailure.Code)
+		return state, finalizedDefinitive
+	}
 	if err != nil {
 		failure := returnFailure(err, phase)
 		// Context cancellation may have ended local ownership, not remote execution.
 		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		definitive := remoteErr != nil && IsDefinitiveDHReturnRejection(remoteErr) && !attempt.Replaying
-		if definitive {
-			settleErr := s.scope.WithPurchaseMutation(persist, id, func(owned context.Context) error {
-				if e := s.repo.OwnDHMutation(owned, id, attempt); e != nil {
-					return e
-				}
-				return s.repo.SettleDHMutation(owned, id, attempt, DHMutationSettlement{Outcome: "rejected", Receipt: failure.Code})
-			})
-			if settleErr != nil {
-				err = errors.Join(err, settleErr)
-			}
-		}
-		conflicted := errors.Is(err, ErrReturnConflict) || definitive
+		conflicted := errors.Is(err, ErrReturnConflict)
 		observed := receipt
 		// Preserve the first validated original attribution across local rollback;
 		// a later conflicting replay is evidence of conflict, not new authority.
@@ -242,6 +277,20 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 		}
 		if e := s.repo.RecordReturnFailure(persist, id, ep.ID, failure, observed, conflicted); e != nil {
 			err = errors.Join(err, e)
+		}
+		if !finalizeAttempted && req.RepushIfReturnRejected && CanRepushAfterDHReturnRejection(remoteErr) {
+			repusher, ok := s.repo.(confirmedReturnRepusher)
+			if !ok {
+				err = errors.Join(err, NewReturnConflict("coordination_unavailable", "sold inventory re-push recovery is unavailable"))
+			} else {
+				target := ReturnTargetIdentity{DHInventoryID: ep.DHInventoryID, CertNumber: ep.CertNumber, Grader: ep.Grader}
+				fresh, repushErr := repusher.PrepareSoldInventoryRepush(persist, id, ep.ID, target)
+				if repushErr == nil {
+					fresh.Outcome = "repushed_for_listing"
+					return fresh, nil
+				}
+				err = errors.Join(err, repushErr)
+			}
 		}
 		fresh, e := s.repo.GetReturnState(persist, id)
 		if e == nil {

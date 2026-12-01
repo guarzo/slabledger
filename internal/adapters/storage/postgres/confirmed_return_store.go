@@ -119,11 +119,25 @@ func (s *ConfirmedReturnStore) ResolveReturn(ctx context.Context, id string, req
 			return nil, e
 		}
 		if completed != nil {
-			state.Operation = completed
-			return state, nil
+			// A confirmed List-on-DH click is a probe of a possibly new sold
+			// cycle. Before dispatch, ignore the matching historical completion.
+			// After preparation, preserve the new pending episode instead of
+			// replacing it with that old completion during execution.
+			if !req.RepushIfReturnRejected {
+				state.Operation = completed
+				return state, nil
+			}
+			if state.Operation == nil || state.Operation.ID == completed.ID {
+				state.RetainedOperation = completed
+				state.Operation = nil
+			}
 		}
 	}
 	e := state.Operation
+	if inventory.CompletedByRepush(e) {
+		state.Operation = nil
+		e = nil
+	}
 	if e != nil {
 		if !episodeTargetMatches(e, p) {
 			return state, inventory.NewReturnConflict("identity_conflict", "retained return target differs from current purchase linkage")
@@ -157,6 +171,11 @@ func (s *ConfirmedReturnStore) PrepareReturn(ctx context.Context, id string, req
 	if state.Operation != nil {
 		return state, nil
 	}
+	if req.RepushIfReturnRejected && inventory.StaleDHListingAttemptConfirmed(ctx) && state.PrecedingAttempt != nil {
+		if err := s.abandonStaleListingAttempt(ctx, state.PrecedingAttempt, true); err != nil {
+			return state, err
+		}
+	}
 	if err := s.assertAllowed(ctx, id, false); err != nil {
 		return state, err
 	}
@@ -174,6 +193,61 @@ func (s *ConfirmedReturnStore) PrepareReturn(ctx context.Context, id string, req
 	}
 	state.Operation = ep
 	return state, nil
+}
+
+func (s *ConfirmedReturnStore) PrepareSoldInventoryRepush(ctx context.Context, id, operationID string, target inventory.ReturnTargetIdentity) (*inventory.ConfirmedReturnState, error) {
+	var state *inventory.ConfirmedReturnState
+	err := s.WithPurchaseMutation(ctx, id, func(owned context.Context) error {
+		var err error
+		state, err = s.returnState(owned, id)
+		if err != nil {
+			return err
+		}
+		e := state.Operation
+		if state.Sale != nil || state.PrecedingAttempt != nil || e == nil || e.ID != operationID || e.State != "conflicted" || e.LastError == nil {
+			return inventory.NewReturnConflict("repush_precondition_failed", "definitive rejected return state changed")
+		}
+		if e.DHInventoryID != target.DHInventoryID || e.CertNumber != target.CertNumber || e.Grader != target.Grader {
+			return inventory.NewReturnConflict("identity_conflict", "sold return target changed before re-push")
+		}
+		switch e.LastError.Code {
+		case "inventory_not_found", "sale_attribution_missing", "sale_not_active":
+		default:
+			return inventory.NewReturnConflict("repush_not_allowed", "DH refusal does not authorize inventory replacement")
+		}
+		x := executor(owned, s.db)
+		result, err := x.ExecContext(owned, `UPDATE confirmed_dh_returns SET state='completed',completed_at=clock_timestamp(),listing_authorized_at=COALESCE(listing_authorized_at,clock_timestamp()) WHERE id=$1 AND state='conflicted'`, operationID)
+		if err != nil {
+			return err
+		}
+		if n, rowsErr := result.RowsAffected(); rowsErr != nil {
+			return rowsErr
+		} else if n != 1 {
+			return inventory.NewReturnConflict("repush_precondition_failed", "return operation changed before re-push")
+		}
+		result, err = x.ExecContext(owned, `UPDATE campaign_purchases SET dh_inventory_id=0,dh_push_status='pending',dh_push_attempts=0,dh_status='',dh_listing_price_cents=0,dh_channels_json='[]',dh_hold_reason='',updated_at=clock_timestamp() WHERE id=$1`, id)
+		if err != nil {
+			return err
+		}
+		if n, rowsErr := result.RowsAffected(); rowsErr != nil {
+			return rowsErr
+		} else if n != 1 {
+			return inventory.NewReturnConflict("identity_conflict", "listing purchase disappeared before re-push")
+		}
+		p, err := (&PurchaseStore{base: base{db: s.db}}).GetPurchase(owned, id)
+		if err != nil {
+			return err
+		}
+		if err := s.watermark(owned, p, "mutation_settled_at"); err != nil {
+			return err
+		}
+		state.Purchase = p
+		state.Operation = e
+		state.Operation.State = "completed"
+		state.PrecedingAttempt = nil
+		return nil
+	})
+	return state, err
 }
 
 func (s *ConfirmedReturnStore) CompleteReturn(ctx context.Context, id string, e *inventory.ConfirmedReturnEpisode, r *inventory.DHReturnResult) error {

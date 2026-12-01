@@ -25,6 +25,30 @@ func scanAttempt(row scanner) (*inventory.DHMutationAttempt, error) {
 func (s *ConfirmedReturnStore) openAttempt(ctx context.Context, p *inventory.Purchase) (*inventory.DHMutationAttempt, error) {
 	return scanAttempt(executor(ctx, s.db).QueryRowContext(ctx, `SELECT `+attemptColumns+` FROM dh_mutation_attempts WHERE outcome='open' AND ((grader=$1 AND cert_number=$2 AND cert_number<>'') OR dh_inventory_id=NULLIF($3,0) OR captured_purchase_id=$4) ORDER BY started_at LIMIT 1`, p.Grader, p.CertNumber, p.DHInventoryID, p.ID))
 }
+func (s *ConfirmedReturnStore) abandonStaleListingAttempt(ctx context.Context, open *inventory.DHMutationAttempt, confirmed bool) error {
+	if open == nil || open.Kind != "list" || open.Phase != "intake_patch_sync" || open.Key != "" {
+		return inventory.NewReturnConflict("preceding_dh_mutation_uncertain", "preceding DH attempt is not an explicit listing")
+	}
+	if !inventory.IsStaleDHMutationAttempt(open, time.Now()) {
+		return inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes.")
+	}
+	if !confirmed {
+		return inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?")
+	}
+	result, err := executor(ctx, s.db).ExecContext(ctx, `UPDATE dh_mutation_attempts SET outcome='abandoned',settled_at=clock_timestamp(),listing_retryable=false,receipt='abandoned by user after stale attempt confirmation' WHERE id=$1 AND outcome='open' AND started_at<=clock_timestamp()-($2::bigint * interval '1 millisecond')`, open.ID, inventory.StaleDHMutationAfter.Milliseconds())
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes.")
+	}
+	return nil
+}
+
 func (s *ConfirmedReturnStore) AssertDHPreparationAllowed(ctx context.Context) error {
 	if ctx.Value(mutationScopeKey{}) != nil {
 		return inventory.NewReturnConflict("nested_dh_preparation", "DH preparation must commit before opening execution ownership")
@@ -51,22 +75,8 @@ func (s *ConfirmedReturnStore) PrepareDHMutation(ctx context.Context, id string,
 	if open != nil {
 		explicitList := req.AllowListingReplay && req.Kind == "list" && req.Phase == "intake_patch_sync" && req.Key == "" && req.ReturnOperationID == ""
 		if explicitList {
-			if !inventory.IsStaleDHMutationAttempt(open, time.Now()) {
-				return nil, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes.")
-			}
-			if !req.AbandonStaleListingAttempt {
-				return nil, inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?")
-			}
-			result, updateErr := executor(ctx, s.db).ExecContext(ctx, `UPDATE dh_mutation_attempts SET outcome='abandoned',settled_at=clock_timestamp(),listing_retryable=false,receipt='abandoned by user after stale attempt confirmation' WHERE id=$1 AND outcome='open' AND started_at<=clock_timestamp()-($2::bigint * interval '1 millisecond')`, open.ID, inventory.StaleDHMutationAfter.Milliseconds())
-			if updateErr != nil {
-				return nil, updateErr
-			}
-			updated, rowsErr := result.RowsAffected()
-			if rowsErr != nil {
-				return nil, rowsErr
-			}
-			if updated != 1 {
-				return nil, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes.")
+			if err := s.abandonStaleListingAttempt(ctx, open, req.AbandonStaleListingAttempt); err != nil {
+				return nil, err
 			}
 			open = nil
 		}
@@ -206,7 +216,7 @@ func (s *ConfirmedReturnStore) assertAllowedExcept(ctx context.Context, id strin
 	}
 	if e != nil {
 		// An unlinked/new target cannot escape a retained return hold or receipt.
-		if !episodeTargetMatches(e, p) && (!scope.warnedDelete || e.State != "completed") {
+		if !episodeTargetMatches(e, p) && !inventory.CompletedByRepush(e) && (!scope.warnedDelete || e.State != "completed") {
 			return inventory.NewReturnConflict("identity_conflict", "retained return target must be resolved before mutation")
 		}
 		if e.State != "completed" && e.ID != scope.returnID {
@@ -236,7 +246,7 @@ func (s *ConfirmedReturnStore) ApplyDHObservation(ctx context.Context, id string
 		if err != nil {
 			return err
 		}
-		if state.Purchase.DHInventoryID != target || fetchedAt.IsZero() || state.PrecedingAttempt != nil || state.AwaitingListing || (state.Operation != nil && (state.Operation.State != "completed" || !episodeTargetMatches(state.Operation, state.Purchase))) {
+		if state.Purchase.DHInventoryID != target || fetchedAt.IsZero() || state.PrecedingAttempt != nil || state.AwaitingListing || (state.Operation != nil && (state.Operation.State != "completed" || (!episodeTargetMatches(state.Operation, state.Purchase) && !inventory.CompletedByRepush(state.Operation)))) {
 			return nil
 		}
 		var stale bool

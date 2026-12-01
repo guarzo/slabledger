@@ -127,6 +127,94 @@ func TestConfirmedReturnTargetPreconditionBeforePreparation(t *testing.T) {
 	}
 }
 
+func TestConfirmedReturnFinalizesDefinitiveRejectionBeforeReleasingOwnership(t *testing.T) {
+	state := &inventory.ConfirmedReturnState{Purchase: &inventory.Purchase{ID: "p", DHInventoryID: 42, CertNumber: "cert", Grader: "PSA"}}
+	order := []string{}
+	inExecutionScope := false
+	repo := &mocks.ConfirmedReturnRepositoryMock{
+		ResolveReturnFn: func(context.Context, string, inventory.ConfirmReturnRequest) (*inventory.ConfirmedReturnState, error) {
+			return state, nil
+		},
+		PrepareReturnFn: func(_ context.Context, _ string, _ inventory.ConfirmReturnRequest, operation, key string) (*inventory.ConfirmedReturnState, error) {
+			state.Operation = &inventory.ConfirmedReturnEpisode{ID: operation, Key: key, DHInventoryID: 42, CertNumber: "cert", Grader: "PSA", State: "pending"}
+			return state, nil
+		},
+		PrepareDHMutationFn: func(context.Context, string, inventory.DHMutationRequest) (*inventory.DHMutationAttempt, error) {
+			return &inventory.DHMutationAttempt{ID: "attempt", CapturedPurchaseID: "p", DHInventoryID: 42, CertNumber: "cert", Grader: "PSA", Kind: "return", Phase: "return_to_stock", ReturnOperationID: state.Operation.ID, Key: state.Operation.Key}, nil
+		},
+		SettleDHMutationFn: func(context.Context, string, *inventory.DHMutationAttempt, inventory.DHMutationSettlement) error {
+			require.True(t, inExecutionScope, "settlement must run before execution ownership is released")
+			order = append(order, "settled")
+			return nil
+		},
+		RecordReturnFailureFn: func(context.Context, string, string, inventory.ReturnFailure, *inventory.DHReturnResult, bool) error {
+			require.True(t, inExecutionScope, "failure recording must run before execution ownership is released")
+			order = append(order, "recorded")
+			state.Operation.State = "conflicted"
+			return nil
+		},
+		GetReturnStateFn: func(context.Context, string) (*inventory.ConfirmedReturnState, error) { return state, nil },
+	}
+	remote := &mocks.DHReturnerMock{
+		GetReturnInventoryStatusFn: func(context.Context, int, string) (string, error) { return "sold", nil },
+		ReturnInventoryToStockFn: func(context.Context, int, string) (*inventory.DHReturnResult, error) {
+			return nil, &inventory.DHReturnError{Code: "unsafe_listing_state", Message: "stop", Status: 409}
+		},
+	}
+	scopeCalls := 0
+	scope := &mocks.PurchaseMutationScopeMock{WithPurchaseMutationFn: func(ctx context.Context, _ string, fn func(context.Context) error) error {
+		scopeCalls++
+		inExecutionScope = scopeCalls == 2
+		err := fn(ctx)
+		inExecutionScope = false
+		return err
+	}}
+	svc := inventory.NewConfirmedReturnService(scope, repo, remote, nil, func() string { return "generated" })
+
+	_, err := svc.ConfirmReturn(context.Background(), "p", inventory.ConfirmReturnRequest{
+		ReturnConfirmed: true,
+		ExpectedTarget:  &inventory.ReturnTargetIdentity{DHInventoryID: 42, CertNumber: "cert", Grader: "PSA"},
+	})
+
+	require.Error(t, err)
+	require.Equal(t, []string{"settled", "recorded"}, order)
+}
+
+func TestConfirmedReturnSoldProbeRestoresAwaitingListingOperation(t *testing.T) {
+	retained := &inventory.ConfirmedReturnEpisode{ID: "completed-return", State: "completed", DHInventoryID: 42, CertNumber: "cert", Grader: "PSA"}
+	state := &inventory.ConfirmedReturnState{
+		Purchase:          &inventory.Purchase{ID: "p", DHInventoryID: 42, CertNumber: "cert", Grader: "PSA"},
+		RetainedOperation: retained,
+		AwaitingListing:   true,
+	}
+	dispatched := 0
+	repo := &mocks.ConfirmedReturnRepositoryMock{
+		ResolveReturnFn: func(context.Context, string, inventory.ConfirmReturnRequest) (*inventory.ConfirmedReturnState, error) {
+			return state, nil
+		},
+	}
+	remote := &mocks.DHReturnerMock{
+		GetReturnInventoryStatusFn: func(context.Context, int, string) (string, error) { return "in_stock", nil },
+		ReturnInventoryToStockFn: func(context.Context, int, string) (*inventory.DHReturnResult, error) {
+			dispatched++
+			return nil, nil
+		},
+	}
+	scope := &mocks.PurchaseMutationScopeMock{WithPurchaseMutationFn: func(ctx context.Context, _ string, fn func(context.Context) error) error { return fn(ctx) }}
+	svc := inventory.NewConfirmedReturnService(scope, repo, remote, nil, func() string { return "unused" })
+
+	result, err := svc.ConfirmReturn(context.Background(), "p", inventory.ConfirmReturnRequest{
+		ReturnConfirmed: true, RepushIfReturnRejected: true,
+		ExpectedTarget: &inventory.ReturnTargetIdentity{DHInventoryID: 42, CertNumber: "cert", Grader: "PSA"},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, "no_return_required", result.Outcome)
+	require.Same(t, retained, result.Operation)
+	require.True(t, result.AwaitingListing)
+	require.Zero(t, dispatched)
+}
+
 func TestConfirmedReturnStateOnlyRequiresRepository(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -68,3 +68,19 @@ func IsDefinitiveDHReturnRejection(err error) bool {
 	}
 	return false
 }
+
+// CanRepushAfterDHReturnRejection permits the in-hand listing flow to replace
+// an old sold row only when DH definitively says that row cannot be returned.
+// Collision and idempotency conflicts remain human-review blockers.
+func CanRepushAfterDHReturnRejection(err error) bool {
+	var rejection *DHReturnError
+	if !errors.As(err, &rejection) || !IsDefinitiveDHReturnRejection(err) {
+		return false
+	}
+	switch rejection.Code {
+	case "inventory_not_found", "sale_attribution_missing", "sale_not_active":
+		return true
+	default:
+		return false
+	}
+}

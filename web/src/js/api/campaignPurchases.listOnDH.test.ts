@@ -25,6 +25,40 @@ it('prompts, confirms, and retries a stale List-on-DH attempt in the same click'
   expect(fetcher.mock.calls[1][0]).toBe('/api/purchases/purchase%2F1/list-on-dh?confirmStaleAttempt=true');
 });
 
+it('returns a confirmed sold item to stock and lists it in the same click', async () => {
+  const client = new APIClient('/api');
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'DH shows this card as sold. You have it: return it to stock on DH and list?',
+      code: 'dh_inventory_sold',
+    }), { status: 409 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ listed: 1, synced: 1, skipped: 0, total: 1 }), { status: 200 }));
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  vi.stubGlobal('fetch', fetcher);
+
+  await expect(client.listPurchaseOnDH('purchase/1')).resolves.toEqual({ listed: 1, synced: 1, skipped: 0, total: 1 });
+
+  expect(confirm).toHaveBeenCalledWith('DH shows this card as sold. You have it: return it to stock on DH and list?');
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls[1][0]).toBe('/api/purchases/purchase%2F1/list-on-dh?confirmDHSold=true');
+});
+
+it('does not prompt again when a confirmed sold retry still reports sold', async () => {
+  const client = new APIClient('/api');
+  const sold = () => Promise.resolve(new Response(JSON.stringify({
+    error: 'DH shows this card as sold. You have it: return it to stock on DH and list?',
+    code: 'dh_inventory_sold',
+  }), { status: 409 }));
+  const fetcher = vi.fn().mockImplementation(sold);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  vi.stubGlobal('fetch', fetcher);
+
+  await expect(client.listPurchaseOnDH('purchase/1')).rejects.toMatchObject({ code: 'dh_inventory_sold' });
+
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
 it('does not clear a stale List-on-DH attempt when the user cancels', async () => {
   const client = new APIClient('/api');
   const stale = new Response(JSON.stringify({
