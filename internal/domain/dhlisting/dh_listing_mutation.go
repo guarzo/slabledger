@@ -103,7 +103,12 @@ func (s *dhListingService) listCoordinated(ctx context.Context, cached *inventor
 		// The repository checks every guard during preparation, exempting only
 		// a matching operator-approved replay from its own preceding-attempt fence.
 		explicit, ok := ctx.Value(explicitListingKey{}).(explicitListing)
-		return inventory.DHMutationRequest{Kind: "list", Phase: "intake_patch_sync", PayloadIdentity: listingPayload(p), AllowListingReplay: ok && explicit.purchaseID == p.ID}, nil
+		manual := ok && explicit.purchaseID == p.ID
+		return inventory.DHMutationRequest{
+			Kind: "list", Phase: "intake_patch_sync", PayloadIdentity: listingPayload(p),
+			AllowListingReplay:         manual,
+			AbandonStaleListingAttempt: manual && inventory.StaleDHListingAttemptConfirmed(ctx),
+		}, nil
 	}, func(c context.Context, a *inventory.DHMutationAttempt) (*inventory.DHMutationSettlement, error) {
 		beforeDispatchFailure := func(err error) (*inventory.DHMutationSettlement, error) {
 			if a.Replaying {

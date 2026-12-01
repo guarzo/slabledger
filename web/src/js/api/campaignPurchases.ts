@@ -7,7 +7,7 @@ import type {
   QuickAddRequest, SaleByCertResponse, ConfirmReturnRequest, ConfirmedReturnState, DHSaleCheck,
 } from '../../types/campaigns';
 import type { PriceHint } from '../../types/pricing';
-import { APIClient } from './client';
+import { APIClient, isAPIError } from './client';
 
 declare module './client' {
   interface APIClient {
@@ -124,15 +124,26 @@ proto.dismissAISuggestion = async function (this: APIClient, purchaseId: string)
 };
 
 proto.listPurchaseOnDH = async function (this: APIClient, purchaseId: string): Promise<{ listed: number; synced: number; skipped: number; total: number }> {
-  // An uncertain response may have dispatched to DH. Never automatically
-  // replay this unkeyed mutation; the server retains an attempt for review.
-  const response = await this.fetchWithRetry(
-    `${this.baseURL}/purchases/${encodeURIComponent(purchaseId)}/list-on-dh`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' } },
-    this.maxRetries,
-    { timeoutMs: 90_000 },
-  );
-  return response.json() as Promise<{ listed: number; synced: number; skipped: number; total: number }>;
+  const endpoint = `${this.baseURL}/purchases/${encodeURIComponent(purchaseId)}/list-on-dh`;
+  const list = async (confirmed = false) => {
+    // An uncertain response may have dispatched to DH. Never automatically
+    // replay this unkeyed mutation; the server retains an attempt for review.
+    const response = await this.fetchWithRetry(
+      `${endpoint}${confirmed ? '?confirmStaleAttempt=true' : ''}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+      this.maxRetries,
+      { timeoutMs: 90_000 },
+    );
+    return response.json() as Promise<{ listed: number; synced: number; skipped: number; total: number }>;
+  };
+  try {
+    return await list();
+  } catch (err) {
+    if (!isAPIError(err) || err.code !== 'stale_dh_attempt_confirmation_required') throw err;
+    const message = err.data?.error || 'An earlier DH attempt on this card never finished. Clear it and list now?';
+    if (typeof window === 'undefined' || !window.confirm(message)) throw err;
+    return list(true);
+  }
 };
 
 proto.createBulkSales = async function (this: APIClient, campaignId: string, saleChannel: string, saleDate: string, items: import('../../types/campaigns').BulkSaleItemInput[]): Promise<import('../../types/campaigns').BulkSaleResult> {

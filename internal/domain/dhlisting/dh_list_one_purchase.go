@@ -63,6 +63,10 @@ func (s *dhListingService) listOnePurchase(ctx context.Context, p *inventory.Pur
 		return outcomeSkipped, errors.New("not received or shipped by PSA; cannot list on DH")
 	}
 
+	if err := s.reconcileExplicitInventoryTarget(ctx, p); err != nil {
+		return outcomeSkipped, err
+	}
+
 	pushedInline := false
 	// If pending DH push, do inline match + push first.
 	if p.DHInventoryID == 0 && p.DHPushStatus == inventory.DHPushStatusPending {

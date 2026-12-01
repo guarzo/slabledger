@@ -1,0 +1,56 @@
+package dhlisting
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/guarzo/slabledger/internal/domain/inventory"
+)
+
+func isExplicitListing(ctx context.Context, purchaseID string) bool {
+	explicit, ok := ctx.Value(explicitListingKey{}).(explicitListing)
+	return ok && explicit.purchaseID == purchaseID
+}
+
+// reconcileExplicitInventoryTarget verifies the stored DH inventory ID before
+// an operator listing click. A missing target is reset so the existing inline
+// intake path can re-push and list it in the same coordinated execution.
+func (s *dhListingService) reconcileExplicitInventoryTarget(ctx context.Context, p *inventory.Purchase) error {
+	if !isExplicitListing(ctx, p.ID) || s.inventoryLookup == nil || p.DHInventoryID == 0 {
+		return nil
+	}
+	observed, err := s.inventoryLookup.LookupInventoryByCert(ctx, p.CertNumber)
+	if err != nil {
+		return inventory.NewDHNonMutationError(
+			"dh_inventory_lookup_failed",
+			"Could not verify this card on DH before listing; try again.",
+			err,
+		)
+	}
+	if observed.Found && observed.Status == inventory.DHStatusSold {
+		return inventory.NewDHNonMutationError(
+			"dh_inventory_sold",
+			"DH reports this card as sold. It was not listed again; record the sale in SlabLedger.",
+			nil,
+		)
+	}
+	if observed.Found && observed.InventoryID == p.DHInventoryID {
+		return nil
+	}
+	if s.resetter == nil || s.psaImporter == nil {
+		return inventory.NewDHNonMutationError(
+			"dh_inventory_repush_unavailable",
+			"DH no longer has the stored inventory item, but automatic re-push is not configured.",
+			fmt.Errorf("inventory %d is missing; resetter/importer unavailable", p.DHInventoryID),
+		)
+	}
+	if err := s.resetter.ResetDHFieldsForRepush(ctx, p.ID); err != nil {
+		return err
+	}
+	p.DHInventoryID = 0
+	p.DHStatus = ""
+	p.DHListingPriceCents = 0
+	p.DHChannelsJSON = ""
+	p.DHPushStatus = inventory.DHPushStatusPending
+	return nil
+}

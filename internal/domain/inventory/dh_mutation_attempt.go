@@ -8,15 +8,34 @@ import (
 
 // DHMutationRequest describes ONE immutable outbound orchestration. The payload
 // identity must cover every request field and phase (including sync/revert).
-// Keyed sale/return/live-price replay their receipts. Listing can resume only
-// with persisted PATCH-retry permission and an explicit same-payload request.
+// Keyed sale/return/live-price replay their receipts. Explicit listing can
+// abandon an older uncertain attempt only after the stale threshold and with
+// a user-confirmed request; recent attempts remain fenced.
+const StaleDHMutationAfter = 5 * time.Minute
+
+type staleDHListingAttemptConfirmationKey struct{}
+
+func WithStaleDHListingAttemptConfirmation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, staleDHListingAttemptConfirmationKey{}, true)
+}
+
+func StaleDHListingAttemptConfirmed(ctx context.Context) bool {
+	confirmed, _ := ctx.Value(staleDHListingAttemptConfirmationKey{}).(bool)
+	return confirmed
+}
+
+func IsStaleDHMutationAttempt(a *DHMutationAttempt, now time.Time) bool {
+	return a != nil && !a.StartedAt.IsZero() && !now.Before(a.StartedAt.Add(StaleDHMutationAfter))
+}
+
 type DHMutationRequest struct {
-	AllowListingReplay bool
-	Kind               string
-	Phase              string
-	Key                string
-	PayloadIdentity    string
-	ReturnOperationID  string
+	AllowListingReplay         bool
+	AbandonStaleListingAttempt bool
+	Kind                       string
+	Phase                      string
+	Key                        string
+	PayloadIdentity            string
+	ReturnOperationID          string
 }
 type DHMutationAttempt struct {
 	ID                 string     `json:"id"`
