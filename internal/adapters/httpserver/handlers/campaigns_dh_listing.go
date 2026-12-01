@@ -177,9 +177,6 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 		return
 	}
 	if result.Error != nil {
-		if writeDHInventoryRecreateConfirmation(w, result.Error) {
-			return
-		}
 		if errors.Is(result.Error, inventory.ErrReturnConflict) {
 			writeDHListingMutationError(w, result.Error)
 			return
@@ -187,6 +184,9 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 		var nonMutation *inventory.DHNonMutationError
 		if errors.As(result.Error, &nonMutation) {
 			writeDHListingMutationError(w, result.Error)
+			return
+		}
+		if writeDHInventoryRecreateConfirmation(w, result.Error) {
 			return
 		}
 		if errors.Is(result.Error, dhlisting.ErrPSAKeysExhausted) {
@@ -204,9 +204,6 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 	if result.Listed == 0 {
 		// Prefer the upstream reason captured per-cert by the service.
 		if certErr, ok := result.FailedCerts[p.CertNumber]; ok && certErr != nil {
-			if writeDHInventoryRecreateConfirmation(w, certErr) {
-				return
-			}
 			if errors.Is(certErr, inventory.ErrReturnConflict) {
 				writeDHListingMutationError(w, certErr)
 				return
@@ -214,6 +211,9 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 			var nonMutation *inventory.DHNonMutationError
 			if errors.As(certErr, &nonMutation) {
 				writeDHListingMutationError(w, certErr)
+				return
+			}
+			if writeDHInventoryRecreateConfirmation(w, certErr) {
 				return
 			}
 			h.logger.Warn(r.Context(), "dh listing: per-cert failure",

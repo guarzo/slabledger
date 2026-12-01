@@ -128,42 +128,49 @@ func TestConfirmedReturnCoreLifecycle(t *testing.T) {
 }
 
 func TestConfirmedReturnListingRepushesAfterDefinitiveAttributionRejection(t *testing.T) {
-	const cert = "162266257"
-	const target = 467301
-	db, store, svc, fake, id := setupReturnCore(t, cert, target, "")
-	ctx := context.Background()
-	_, err := db.ExecContext(ctx, `INSERT INTO confirmed_dh_returns(id,idempotency_key,captured_purchase_id,dh_inventory_id,cert_number,grader,captured_sale_id,state,completed_at,listing_authorized_at,returned_order_id) VALUES('older-return','older-key','old-purchase',$1,$2,'PSA',NULL,'completed',now(),now(),'ext-1101')`, target, cert)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `INSERT INTO dh_mutation_attempts(id,purchase_id,captured_purchase_id,dh_inventory_id,cert_number,grader,kind,phase,payload_identity,started_at,listing_retryable) VALUES('stale-list',$1,$1,$2,$3,'PSA','list','intake_patch_sync','old-list',now()-interval '10 minutes',true)`, id, target, cert)
-	require.NoError(t, err)
-	ctx = inventory.WithStaleDHListingAttemptConfirmation(ctx)
-	fake.ReturnInventoryToStockFn = func(context.Context, int, string) (*inventory.DHReturnResult, error) {
-		return nil, &inventory.DHReturnError{Code: "sale_attribution_missing", Message: "sold item has no active sale", Status: 409}
+	for _, tc := range []struct {
+		name           string
+		capturedSaleID any
+	}{{"null historical sale", nil}, {"old historical sale", "old-sale"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const cert = "162266257"
+			const target = 467301
+			db, store, svc, fake, id := setupReturnCore(t, cert, target, "")
+			ctx := context.Background()
+			_, err := db.ExecContext(ctx, `INSERT INTO confirmed_dh_returns(id,idempotency_key,captured_purchase_id,dh_inventory_id,cert_number,grader,captured_sale_id,state,completed_at,listing_authorized_at,returned_order_id) VALUES('older-return','older-key','old-purchase',$1,$2,'PSA',$3,'completed',now(),now(),'ext-1101')`, target, cert, tc.capturedSaleID)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `INSERT INTO dh_mutation_attempts(id,purchase_id,captured_purchase_id,dh_inventory_id,cert_number,grader,kind,phase,payload_identity,started_at,listing_retryable) VALUES('stale-list',$1,$1,$2,$3,'PSA','list','intake_patch_sync','old-list',now()-interval '10 minutes',true)`, id, target, cert)
+			require.NoError(t, err)
+			ctx = inventory.WithStaleDHListingAttemptConfirmation(ctx)
+			fake.ReturnInventoryToStockFn = func(context.Context, int, string) (*inventory.DHReturnResult, error) {
+				return nil, &inventory.DHReturnError{Code: "sale_attribution_missing", Message: "sold item has no active sale", Status: 409}
+			}
+
+			state, err := svc.ConfirmReturn(ctx, id, inventory.ConfirmReturnRequest{
+				ReturnConfirmed: true, ExpectedTarget: observedReturnTarget(cert, target), RepushIfReturnRejected: true,
+			})
+
+			require.NoError(t, err)
+			require.NotNil(t, state.Operation)
+			require.Equal(t, "completed", state.Operation.State)
+			require.Equal(t, "repushed_for_listing", state.Outcome)
+			p, err := NewPurchaseStore(db.DB, mocks.NewMockLogger()).GetPurchase(ctx, id)
+			require.NoError(t, err)
+			require.Zero(t, p.DHInventoryID)
+			require.Equal(t, inventory.DHPushStatusPending, p.DHPushStatus)
+			require.Empty(t, p.DHStatus)
+			var open int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM dh_mutation_attempts WHERE captured_purchase_id=$1 AND outcome='open'`, id).Scan(&open))
+			require.Zero(t, open)
+			var abandoned string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT outcome FROM dh_mutation_attempts WHERE id='stale-list'`).Scan(&abandoned))
+			require.Equal(t, "abandoned", abandoned)
+			fresh, err := store.GetReturnState(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, state.Operation.ID, fresh.Operation.ID)
+			require.NoError(t, store.WithPurchaseMutation(ctx, id, func(c context.Context) error { return store.AssertMutationAllowed(c, id) }))
+		})
 	}
-
-	state, err := svc.ConfirmReturn(ctx, id, inventory.ConfirmReturnRequest{
-		ReturnConfirmed: true, ExpectedTarget: observedReturnTarget(cert, target), RepushIfReturnRejected: true,
-	})
-
-	require.NoError(t, err)
-	require.NotNil(t, state.Operation)
-	require.Equal(t, "completed", state.Operation.State)
-	require.Equal(t, "repushed_for_listing", state.Outcome)
-	p, err := NewPurchaseStore(db.DB, mocks.NewMockLogger()).GetPurchase(ctx, id)
-	require.NoError(t, err)
-	require.Zero(t, p.DHInventoryID)
-	require.Equal(t, inventory.DHPushStatusPending, p.DHPushStatus)
-	require.Empty(t, p.DHStatus)
-	var open int
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM dh_mutation_attempts WHERE captured_purchase_id=$1 AND outcome='open'`, id).Scan(&open))
-	require.Zero(t, open)
-	var abandoned string
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT outcome FROM dh_mutation_attempts WHERE id='stale-list'`).Scan(&abandoned))
-	require.Equal(t, "abandoned", abandoned)
-	fresh, err := store.GetReturnState(ctx, id)
-	require.NoError(t, err)
-	require.Equal(t, state.Operation.ID, fresh.Operation.ID)
-	require.NoError(t, store.WithPurchaseMutation(ctx, id, func(c context.Context) error { return store.AssertMutationAllowed(c, id) }))
 }
 
 func TestConfirmedReturnConflictsAndUncertainty(t *testing.T) {
