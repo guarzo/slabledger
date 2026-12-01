@@ -1,3 +1,5 @@
+import { CopyableErrorMessage } from '../components/CopyableErrorMessage';
+
 interface ErrorAlertProps {
   message: string | null | undefined;
   className?: string;
@@ -12,9 +14,9 @@ export function ErrorAlert({ message, className = '' }: ErrorAlertProps) {
     <div
       role="alert"
       aria-live="polite"
-      className={`text-sm text-[var(--danger)] ${className}`}
+      className={`flex items-start gap-2 text-sm text-[var(--danger)] ${className}`}
     >
-      {message}
+      <CopyableErrorMessage message={message} />
     </div>
   );
 }
