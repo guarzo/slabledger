@@ -113,7 +113,7 @@ func (s *dhListingService) listCoordinated(ctx context.Context, cached *inventor
 	}, func(c context.Context, a *inventory.DHMutationAttempt) (*inventory.DHMutationSettlement, error) {
 		beforeDispatchFailure := func(err error) (*inventory.DHMutationSettlement, error) {
 			if a.Replaying {
-				err = &inventory.DHListingPatchRetryError{Cause: err}
+				err = &inventory.DHListingPatchRetryError{Cause: err, RecreateEligible: a.RecreateAllowed}
 			}
 			return nil, err
 		}
