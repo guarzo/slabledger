@@ -128,6 +128,7 @@ func (s *ConfirmedReturnStore) ResolveReturn(ctx context.Context, id string, req
 				return state, nil
 			}
 			if state.Operation == nil || state.Operation.ID == completed.ID {
+				state.RetainedOperation = completed
 				state.Operation = nil
 			}
 		}

@@ -80,6 +80,7 @@ func CompletedByRepush(e *ConfirmedReturnEpisode) bool {
 type ConfirmedReturnState struct {
 	FailedListingDeleteAllowed bool                    `json:"failedListingDeleteAllowed,omitempty"`
 	Operation                  *ConfirmedReturnEpisode `json:"operation"`
+	RetainedOperation          *ConfirmedReturnEpisode `json:"-"`
 	ExpectedSaleID             *string                 `json:"expectedSaleId"`
 	AwaitingListing            bool                    `json:"awaitingListing"`
 	PrecedingAttempt           *DHMutationAttempt      `json:"precedingAttempt"`
