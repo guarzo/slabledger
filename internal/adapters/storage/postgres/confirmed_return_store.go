@@ -170,6 +170,11 @@ func (s *ConfirmedReturnStore) PrepareReturn(ctx context.Context, id string, req
 	if state.Operation != nil {
 		return state, nil
 	}
+	if req.RepushIfReturnRejected && inventory.StaleDHListingAttemptConfirmed(ctx) && state.PrecedingAttempt != nil {
+		if err := s.abandonStaleListingAttempt(ctx, state.PrecedingAttempt, true); err != nil {
+			return state, err
+		}
+	}
 	if err := s.assertAllowed(ctx, id, false); err != nil {
 		return state, err
 	}

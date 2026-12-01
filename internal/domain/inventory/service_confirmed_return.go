@@ -84,7 +84,10 @@ func (s *ConfirmedReturnService) ConfirmReturn(ctx context.Context, id string, r
 			return nil
 		}
 		if a := state.PrecedingAttempt; a != nil && (state.Operation == nil || a.Kind != "return" || a.ReturnOperationID != state.Operation.ID) {
-			return NewReturnConflict("preceding_dh_mutation_uncertain", "preceding DH attempt "+a.ID+" ("+a.Kind+"/"+a.Phase+") is unresolved")
+			confirmedStaleList := req.RepushIfReturnRejected && StaleDHListingAttemptConfirmed(owned) && a.Kind == "list" && a.Phase == "intake_patch_sync" && IsStaleDHMutationAttempt(a, time.Now())
+			if !confirmedStaleList {
+				return NewReturnConflict("preceding_dh_mutation_uncertain", "preceding DH attempt "+a.ID+" ("+a.Kind+"/"+a.Phase+") is unresolved")
+			}
 		}
 		source, e := SelectReturnSource(state.Purchase, state.Sale)
 		if e != nil {

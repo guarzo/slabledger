@@ -127,6 +127,9 @@ func TestConfirmedReturnListingRepushesAfterDefinitiveAttributionRejection(t *te
 	ctx := context.Background()
 	_, err := db.ExecContext(ctx, `INSERT INTO confirmed_dh_returns(id,idempotency_key,captured_purchase_id,dh_inventory_id,cert_number,grader,state,completed_at,listing_authorized_at,returned_order_id) VALUES('older-return','older-key','old-purchase',$1,$2,'PSA','completed',now(),now(),'ext-1101')`, target, cert)
 	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO dh_mutation_attempts(id,purchase_id,captured_purchase_id,dh_inventory_id,cert_number,grader,kind,phase,payload_identity,started_at,listing_retryable) VALUES('stale-list',$1,$1,$2,$3,'PSA','list','intake_patch_sync','old-list',now()-interval '10 minutes',true)`, id, target, cert)
+	require.NoError(t, err)
+	ctx = inventory.WithStaleDHListingAttemptConfirmation(ctx)
 	fake.ReturnInventoryToStockFn = func(context.Context, int, string) (*inventory.DHReturnResult, error) {
 		return nil, &inventory.DHReturnError{Code: "sale_attribution_missing", Message: "sold item has no active sale", Status: 409}
 	}
@@ -147,6 +150,9 @@ func TestConfirmedReturnListingRepushesAfterDefinitiveAttributionRejection(t *te
 	var open int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM dh_mutation_attempts WHERE captured_purchase_id=$1 AND outcome='open'`, id).Scan(&open))
 	require.Zero(t, open)
+	var abandoned string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT outcome FROM dh_mutation_attempts WHERE id='stale-list'`).Scan(&abandoned))
+	require.Equal(t, "abandoned", abandoned)
 	fresh, err := store.GetReturnState(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, state.Operation.ID, fresh.Operation.ID)
