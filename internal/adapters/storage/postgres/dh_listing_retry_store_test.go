@@ -8,14 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPrepareDHListingReplay(t *testing.T) {
+func TestPrepareDHListingFreshFence(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string
 		explicit, changed, returned bool
-		want                        bool
 	}{
-		{"explicit", true, false, false, true}, {"automatic", false, false, false, false},
-		{"changed payload", true, true, false, false}, {"return hold", true, false, true, false},
+		{"explicit", true, false, false}, {"automatic", false, false, false},
+		{"changed payload", true, true, false}, {"return hold", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, s, _, _, id := setupReturnCore(t, "retry-cert", 42, "")
@@ -34,22 +33,21 @@ func TestPrepareDHListingReplay(t *testing.T) {
 				req.PayloadIdentity = "different"
 			}
 			var replay *inventory.DHMutationAttempt
-			err := s.WithPurchaseMutation(ctx, id, func(c context.Context) error { var e error; replay, e = s.PrepareDHMutation(c, id, req); return e })
-			if tc.want {
-				require.NoError(t, err)
-				require.Equal(t, a.ID, replay.ID)
-				require.True(t, replay.Replaying)
-			} else {
-				require.ErrorIs(t, err, inventory.ErrReturnConflict)
-				if tc.changed {
-					var conflict *inventory.ReturnConflict
-					require.ErrorAs(t, err, &conflict)
-					require.Equal(t, "listing_request_changed", conflict.Code)
-				}
+			err := s.WithPurchaseMutation(ctx, id, func(c context.Context) error {
+				var prepareErr error
+				replay, prepareErr = s.PrepareDHMutation(c, id, req)
+				return prepareErr
+			})
+			require.ErrorIs(t, err, inventory.ErrReturnConflict)
+			require.Nil(t, replay)
+			if tc.explicit {
+				var conflict *inventory.ReturnConflict
+				require.ErrorAs(t, err, &conflict)
+				require.Equal(t, "dh_mutation_in_flight", conflict.Code)
 			}
 			var enabled bool
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT listing_retryable FROM dh_mutation_attempts WHERE id=$1", a.ID).Scan(&enabled))
-			require.Equal(t, !tc.want, enabled)
+			require.True(t, enabled)
 		})
 	}
 }
