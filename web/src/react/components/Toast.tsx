@@ -1,4 +1,5 @@
 import { Toast as RadixToast } from 'radix-ui';
+import { CopyableErrorMessage } from './CopyableErrorMessage';
 
 export interface ToastProps {
   type: 'success' | 'error' | 'info' | 'warning';
@@ -24,7 +25,11 @@ const colorClasses: Record<ToastProps['type'], string> = {
 
 export function Toast({ type, message, open, onOpenChange, duration = 5000 }: ToastProps) {
   return (
-    <RadixToast.Root open={open} onOpenChange={onOpenChange} duration={duration}
+    <RadixToast.Root
+      open={open}
+      onOpenChange={onOpenChange}
+      duration={type === 'error' ? Infinity : duration}
+      onPointerMove={type === 'error' ? (event) => event.preventDefault() : undefined}
       className={`flex items-center gap-3 p-4 rounded-lg shadow-lg border min-w-[300px] max-w-md
         data-[state=open]:animate-[slide-in_150ms_ease-out]
         data-[state=closed]:animate-[fadeOut_100ms_ease-in]
@@ -33,7 +38,9 @@ export function Toast({ type, message, open, onOpenChange, duration = 5000 }: To
         data-[swipe=end]:animate-[swipe-out_100ms_ease-out]
         ${colorClasses[type]}`}>
       <span className="text-xl flex-shrink-0" aria-hidden="true">{icons[type]}</span>
-      <RadixToast.Description className="flex-1 text-sm font-medium">{message}</RadixToast.Description>
+      <RadixToast.Description className="flex min-w-0 flex-1 items-start gap-2 text-sm font-medium">
+        {type === 'error' ? <CopyableErrorMessage message={message} /> : message}
+      </RadixToast.Description>
       <RadixToast.Close className="flex-shrink-0 hover:opacity-80 transition-opacity"
                         aria-label="Close notification">
         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
