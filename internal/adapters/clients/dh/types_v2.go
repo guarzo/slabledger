@@ -232,6 +232,7 @@ type InventoryListItem struct {
 	Status            string                   `json:"status"`
 	ListingPriceCents int                      `json:"listing_price_cents"`
 	CostBasisCents    int                      `json:"cost_basis_cents"`
+	MarketOrderID     int                      `json:"market_order_id,omitempty"`
 	Channels          []InventoryChannelStatus `json:"channels,omitempty"`
 	CreatedAt         string                   `json:"created_at"`
 	UpdatedAt         string                   `json:"updated_at"`

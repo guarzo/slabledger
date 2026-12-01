@@ -125,11 +125,12 @@ proto.dismissAISuggestion = async function (this: APIClient, purchaseId: string)
 
 proto.listPurchaseOnDH = async function (this: APIClient, purchaseId: string): Promise<{ listed: number; synced: number; skipped: number; total: number }> {
   const endpoint = `${this.baseURL}/purchases/${encodeURIComponent(purchaseId)}/list-on-dh`;
-  const confirmed = { stale: false, sold: false };
+  const confirmed = { stale: false, sold: false, recreate: false };
   const list = async () => {
     const query = new URLSearchParams();
     if (confirmed.stale) query.set('confirmStaleAttempt', 'true');
     if (confirmed.sold) query.set('confirmDHSold', 'true');
+    if (confirmed.recreate) query.set('confirmDHRecreate', 'true');
     const suffix = query.size ? `?${query}` : '';
     // An uncertain response may have dispatched to DH. Never automatically
     // replay this unkeyed mutation; the server retains an attempt for review.
@@ -150,6 +151,11 @@ proto.listPurchaseOnDH = async function (this: APIClient, purchaseId: string): P
       if (err.code === 'stale_dh_attempt_confirmation_required') {
         if (confirmed.stale || typeof window === 'undefined' || !window.confirm(message || 'An earlier DH attempt on this card never finished. Clear it and list now?')) throw err;
         confirmed.stale = true;
+        continue;
+      }
+      if (err.code === 'dh_inventory_recreate_confirmation_required') {
+        if (confirmed.recreate || typeof window === 'undefined' || !window.confirm(message || "DH couldn't list this item. Re-create it on DH and list?")) throw err;
+        confirmed.recreate = true;
         continue;
       }
       if (err.code === 'dh_inventory_sold') {

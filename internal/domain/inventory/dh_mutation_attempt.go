@@ -54,6 +54,7 @@ type DHMutationAttempt struct {
 	Outcome            string     `json:"outcome"`
 	Replaying          bool       `json:"-"`
 	Retryable          bool       `json:"retryable,omitempty"`
+	RecreateAllowed    bool       `json:"recreateAllowed,omitempty"`
 }
 
 // DHMutationSettlement is a caller-verified terminal provider response, NOT
@@ -205,6 +206,9 @@ func (c *DHMutationCoordinator) Run(ctx context.Context, id string, prepare func
 	// A consumed replay that failed before execute never sent a new PATCH.
 	// Restore its permission even if ownership/identity guards refused execution.
 	if err != nil && (listingRetry != nil || (!executionEntered && attempt.Replaying && attempt.Kind == "list" && attempt.Phase == "intake_patch_sync")) {
+		if listingRetry != nil {
+			attempt.RecreateAllowed = listingRetry.RecreateEligible
+		}
 		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		e := c.scope.WithPurchaseMutation(persist, id, func(owned context.Context) error {
@@ -214,6 +218,9 @@ func (c *DHMutationCoordinator) Run(ctx context.Context, id string, prepare func
 			}
 			return repo.EnableDHListingRetry(owned, id, attempt)
 		})
+		if e != nil && listingRetry != nil {
+			listingRetry.RecreateEligible = false
+		}
 		return errors.Join(err, e)
 	}
 	return err

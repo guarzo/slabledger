@@ -12,16 +12,18 @@ import (
 
 func TestDHListingRetryPersistence(t *testing.T) {
 	for _, tc := range []struct {
-		name                                                string
-		replaying, cancel, rejected, ownFails, persistFails bool
-		wantEnable, wantSettle                              int
+		name                                                          string
+		replaying, cancel, rejected, ownFails, persistFails, recreate bool
+		wantEnable, wantSettle                                        int
 	}{
-		{"patch failure", false, false, false, false, false, 1, 0},
-		{"caller cancelled", false, true, false, false, false, 1, 0},
-		{"definitive rejection", false, false, true, false, false, 0, 1},
-		{"replayed rejection", true, false, true, false, false, 1, 0},
-		{"before execution", true, false, false, true, false, 1, 0},
-		{"persistence failure", false, false, false, false, true, 1, 0},
+		{"patch failure", false, false, false, false, false, false, 1, 0},
+		{"server failure", false, false, false, false, false, true, 1, 0},
+		{"caller cancelled", false, true, false, false, false, false, 1, 0},
+		{"definitive rejection", false, false, true, false, false, false, 0, 1},
+		{"replayed rejection", true, false, true, false, false, false, 1, 0},
+		{"before execution", true, false, false, true, false, false, 1, 0},
+		{"persistence failure", false, false, false, false, true, false, 1, 0},
+		{"server persistence failure", false, false, false, false, true, true, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -41,8 +43,9 @@ func TestDHListingRetryPersistence(t *testing.T) {
 					}
 					return nil
 				},
-				EnableDHListingRetryFn: func(c context.Context, _ string, _ *inventory.DHMutationAttempt) error {
+				EnableDHListingRetryFn: func(c context.Context, _ string, attempt *inventory.DHMutationAttempt) error {
 					require.NoError(t, c.Err())
+					require.Equal(t, tc.recreate, attempt.RecreateAllowed)
 					enabled++
 					if tc.persistFails {
 						return persistence
@@ -65,13 +68,18 @@ func TestDHListingRetryPersistence(t *testing.T) {
 				if tc.rejected {
 					cause = inventory.NewDHNonMutationError("sold", "sold", original)
 				}
-				return nil, &inventory.DHListingPatchRetryError{Cause: cause}
+				return nil, &inventory.DHListingPatchRetryError{Cause: cause, RecreateEligible: tc.recreate}
 			})
 			require.ErrorIs(t, err, original)
 			require.Equal(t, tc.wantEnable, enabled)
 			require.Equal(t, tc.wantSettle, settled)
 			if tc.persistFails {
 				require.ErrorIs(t, err, persistence)
+				if tc.recreate {
+					var retry *inventory.DHListingPatchRetryError
+					require.ErrorAs(t, err, &retry)
+					require.False(t, retry.RecreateEligible)
+				}
 			}
 		})
 	}

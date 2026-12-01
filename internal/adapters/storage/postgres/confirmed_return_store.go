@@ -74,6 +74,11 @@ func (s *ConfirmedReturnStore) returnState(ctx context.Context, id string) (*inv
 	if err != nil {
 		return nil, err
 	}
+	if ep != nil && ep.State == "completed" && ep.CapturedPurchaseID != p.ID {
+		// A relinked purchase may share cert/inventory with a historical return.
+		// Completed receipt history is not an active operation for the new row.
+		ep = nil
+	}
 	a, err := s.openAttempt(ctx, p)
 	if err != nil {
 		return nil, err
@@ -88,7 +93,7 @@ func (s *ConfirmedReturnStore) returnState(ctx context.Context, id string) (*inv
 }
 func sameSale(a, b *string) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
 func episodeTargetMatches(e *inventory.ConfirmedReturnEpisode, p *inventory.Purchase) bool {
-	return e.DHInventoryID == p.DHInventoryID && e.CertNumber == p.CertNumber && e.Grader == p.Grader
+	return e.CapturedPurchaseID == p.ID && e.DHInventoryID == p.DHInventoryID && e.CertNumber == p.CertNumber && e.Grader == p.Grader
 }
 
 // ResolveReturn performs lifecycle/CAS resolution without creating an episode.
@@ -114,7 +119,7 @@ func (s *ConfirmedReturnStore) ResolveReturn(ctx context.Context, id string, req
 		// operationId is optional: an identical completed body still identifies its
 		// historical episode after a different persisted sale starts a newer one.
 		// Keep current sale/attempt/latest hold from returnState, not the old episode.
-		completed, e := scanReturn(executor(ctx, s.db).QueryRowContext(ctx, `SELECT `+episodeColumns+` FROM confirmed_dh_returns WHERE state='completed' AND grader=$1 AND cert_number=$2 AND dh_inventory_id=$3 AND captured_sale_id IS NOT DISTINCT FROM $4::text ORDER BY created_at DESC,id DESC LIMIT 1`, p.Grader, p.CertNumber, p.DHInventoryID, req.ExpectedSaleID))
+		completed, e := scanReturn(executor(ctx, s.db).QueryRowContext(ctx, `SELECT `+episodeColumns+` FROM confirmed_dh_returns WHERE state='completed' AND captured_purchase_id=$1 AND grader=$2 AND cert_number=$3 AND dh_inventory_id=$4 AND captured_sale_id IS NOT DISTINCT FROM $5::text ORDER BY created_at DESC,id DESC LIMIT 1`, id, p.Grader, p.CertNumber, p.DHInventoryID, req.ExpectedSaleID))
 		if e != nil {
 			return nil, e
 		}

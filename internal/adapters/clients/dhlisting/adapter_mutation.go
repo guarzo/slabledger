@@ -32,7 +32,13 @@ func (a *InventoryAdapter) VoidInventorySaleVerified(ctx context.Context, handle
 }
 func classifyInitialPatchRejection(err error) error {
 	var upstream *httpx.UpstreamError
-	if !errors.As(err, &upstream) || upstream.StatusCode != 422 || upstream.Message != "Cannot update item with status 'sold'" {
+	if !errors.As(err, &upstream) {
+		return err
+	}
+	if upstream.StatusCode >= 500 && upstream.StatusCode <= 599 {
+		return &inventory.DHListingServerError{Cause: err}
+	}
+	if upstream.StatusCode != 422 || upstream.Message != "Cannot update item with status 'sold'" {
 		return err
 	}
 	// Source-verified InventoryUpsertService initial sold guard. This is NOT

@@ -2,6 +2,7 @@ package dhlisting_test
 
 import (
 	"context"
+	"errors"
 	"github.com/guarzo/slabledger/internal/adapters/clients/dh"
 	adapter "github.com/guarzo/slabledger/internal/adapters/clients/dhlisting"
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
@@ -25,6 +26,20 @@ func TestInitialPatchSoldRejectionClassification(t *testing.T) {
 		})
 	}
 }
+func TestInitialPatchServerErrorClassification(t *testing.T) {
+	upstream := &httpx.UpstreamError{StatusCode: 500, Message: "provider failed"}
+	client := &mocks.DHInventoryMutationClientMock{UpdateInventoryFn: func(context.Context, int, dh.InventoryUpdate) (*dh.InventoryResult, error) {
+		return nil, upstream
+	}}
+
+	_, err := adapter.NewInventoryAdapter(client).UpdateInventoryStatus(context.Background(), 42, inventory.DHInventoryStatusUpdate{Status: "listed"})
+
+	var serverErr *inventory.DHListingServerError
+	if !errors.As(err, &serverErr) {
+		t.Fatalf("error = %v, want DHListingServerError", err)
+	}
+}
+
 func TestVerifiedVoidRejectsWrongTarget(t *testing.T) {
 	client := &mocks.DHInventoryMutationClientMock{VoidInventorySaleFn: func(context.Context, string, dh.VoidSaleRequest) (*dh.VoidSaleResponse, error) {
 		return &dh.VoidSaleResponse{Reversed: true, Items: []dh.VoidSaleItem{{DHInventoryID: 99, ItemStatus: "in_stock"}}}, nil

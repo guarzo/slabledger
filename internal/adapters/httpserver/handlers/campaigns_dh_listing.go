@@ -95,16 +95,27 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 			writeError(w, http.StatusServiceUnavailable, "Returned listing state unavailable")
 			return
 		}
+		if r.URL.Query().Get("confirmDHRecreate") == "true" {
+			attempt := state.PrecedingAttempt
+			if attempt == nil || !attempt.Retryable || !attempt.RecreateAllowed || attempt.Kind != "list" || attempt.Phase != "intake_patch_sync" {
+				writeConfirmedReturnError(w, inventory.NewReturnConflict("dh_inventory_recreate_precondition_failed", "The earlier DH listing failure is no longer replayable; reload and try again."))
+				return
+			}
+			r = r.WithContext(dhlisting.WithDHInventoryRecreateConfirmation(r.Context()))
+		}
 		if attempt := state.PrecedingAttempt; attempt != nil {
-			if !inventory.IsStaleDHMutationAttempt(attempt, time.Now()) {
-				writeConfirmedReturnError(w, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes."))
-				return
+			retryableList := attempt.Retryable && attempt.Kind == "list" && attempt.Phase == "intake_patch_sync"
+			if !retryableList {
+				if !inventory.IsStaleDHMutationAttempt(attempt, time.Now()) {
+					writeConfirmedReturnError(w, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes."))
+					return
+				}
+				if r.URL.Query().Get("confirmStaleAttempt") != "true" {
+					writeConfirmedReturnError(w, inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?"))
+					return
+				}
+				r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
 			}
-			if r.URL.Query().Get("confirmStaleAttempt") != "true" {
-				writeConfirmedReturnError(w, inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?"))
-				return
-			}
-			r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
 		}
 		if r.URL.Query().Get("confirmDHSold") == "true" {
 			if requireUser(w, r) == nil {
@@ -158,6 +169,9 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 		return
 	}
 	if result.Error != nil {
+		if writeDHInventoryRecreateConfirmation(w, result.Error) {
+			return
+		}
 		if errors.Is(result.Error, inventory.ErrReturnConflict) {
 			writeDHListingMutationError(w, result.Error)
 			return
@@ -182,6 +196,9 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 	if result.Listed == 0 {
 		// Prefer the upstream reason captured per-cert by the service.
 		if certErr, ok := result.FailedCerts[p.CertNumber]; ok && certErr != nil {
+			if writeDHInventoryRecreateConfirmation(w, certErr) {
+				return
+			}
 			if errors.Is(certErr, inventory.ErrReturnConflict) {
 				writeDHListingMutationError(w, certErr)
 				return

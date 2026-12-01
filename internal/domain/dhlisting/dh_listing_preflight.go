@@ -7,6 +7,17 @@ import (
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 )
 
+type dhInventoryRecreateConfirmationKey struct{}
+
+func WithDHInventoryRecreateConfirmation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dhInventoryRecreateConfirmationKey{}, true)
+}
+
+func isDHInventoryRecreateConfirmed(ctx context.Context) bool {
+	confirmed, _ := ctx.Value(dhInventoryRecreateConfirmationKey{}).(bool)
+	return confirmed
+}
+
 func isExplicitListing(ctx context.Context, purchaseID string) bool {
 	explicit, ok := ctx.Value(explicitListingKey{}).(explicitListing)
 	return ok && explicit.purchaseID == purchaseID
@@ -26,6 +37,34 @@ func (s *dhListingService) reconcileExplicitInventoryTarget(ctx context.Context,
 			"Could not verify this card on DH before listing; try again.",
 			err,
 		)
+	}
+	if isDHInventoryRecreateConfirmed(ctx) {
+		if !observed.Found || observed.InventoryID != p.DHInventoryID || inventory.NormalizeDHStatus(observed.Status) != inventory.DHStatusInStock || observed.MarketOrderID != 0 || observed.ChannelCount != 0 {
+			return inventory.NewDHNonMutationError(
+				"dh_inventory_recreate_precondition_failed",
+				"DH changed this item after the listing failure; nothing was re-created. Reload and try again.",
+				nil,
+			)
+		}
+		if s.deleter == nil || s.resetter == nil || s.psaImporter == nil {
+			return inventory.NewDHNonMutationError(
+				"dh_inventory_recreate_unavailable",
+				"Automatic DH inventory re-creation is not configured.",
+				nil,
+			)
+		}
+		if err := s.deleter.DeleteInventory(ctx, p.DHInventoryID); err != nil {
+			return err
+		}
+		if err := s.resetter.ResetDHFieldsForRepush(ctx, p.ID); err != nil {
+			return err
+		}
+		p.DHInventoryID = 0
+		p.DHStatus = ""
+		p.DHListingPriceCents = 0
+		p.DHChannelsJSON = ""
+		p.DHPushStatus = inventory.DHPushStatusPending
+		return nil
 	}
 	if observed.Found && observed.Status == inventory.DHStatusSold {
 		return inventory.NewDHNonMutationError(

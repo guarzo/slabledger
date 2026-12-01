@@ -12,9 +12,12 @@ func TestPrepareDHListingFreshFence(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string
 		explicit, changed, returned bool
+		wantErr                     string
 	}{
-		{"explicit", true, false, false}, {"automatic", false, false, false},
-		{"changed payload", true, true, false}, {"return hold", true, false, true},
+		{"explicit replay", true, false, false, ""},
+		{"automatic", false, false, false, "preceding_dh_mutation_uncertain"},
+		{"changed payload", true, true, false, "listing_request_changed"},
+		{"return hold", true, false, true, "confirmed_return_unresolved"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, s, _, _, id := setupReturnCore(t, "retry-cert", 42, "")
@@ -38,16 +41,20 @@ func TestPrepareDHListingFreshFence(t *testing.T) {
 				replay, prepareErr = s.PrepareDHMutation(c, id, req)
 				return prepareErr
 			})
-			require.ErrorIs(t, err, inventory.ErrReturnConflict)
-			require.Nil(t, replay)
-			if tc.explicit {
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				require.NotNil(t, replay)
+				require.True(t, replay.Replaying)
+			} else {
+				require.ErrorIs(t, err, inventory.ErrReturnConflict)
+				require.Nil(t, replay)
 				var conflict *inventory.ReturnConflict
 				require.ErrorAs(t, err, &conflict)
-				require.Equal(t, "dh_mutation_in_flight", conflict.Code)
+				require.Equal(t, tc.wantErr, conflict.Code)
 			}
 			var enabled bool
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT listing_retryable FROM dh_mutation_attempts WHERE id=$1", a.ID).Scan(&enabled))
-			require.True(t, enabled)
+			require.Equal(t, tc.wantErr != "", enabled)
 		})
 	}
 }
@@ -79,9 +86,13 @@ func TestDHListingRetryPermission(t *testing.T) {
 				_, e := db.ExecContext(ctx, "UPDATE dh_mutation_attempts SET outcome='succeeded',settled_at=clock_timestamp() WHERE id=$1", a.ID)
 				require.NoError(t, e)
 			}
+			a.RecreateAllowed = tc.want
 			err := s.WithPurchaseMutation(ctx, id, func(c context.Context) error { return s.EnableDHListingRetry(c, id, a) })
 			if tc.want {
 				require.NoError(t, err)
+				var allowed bool
+				require.NoError(t, db.QueryRowContext(ctx, "SELECT listing_recreate_allowed FROM dh_mutation_attempts WHERE id=$1", a.ID).Scan(&allowed))
+				require.True(t, allowed)
 			} else {
 				require.Error(t, err)
 			}

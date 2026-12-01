@@ -12,6 +12,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEpisodeTargetMatchesRejectsHistoryFromDeletedPurchase(t *testing.T) {
+	episode := &inventory.ConfirmedReturnEpisode{
+		CapturedPurchaseID: "old-purchase", DHInventoryID: 467301, CertNumber: "162266257", Grader: "PSA",
+	}
+	purchase := &inventory.Purchase{ID: "current-purchase", DHInventoryID: 467301, CertNumber: "162266257", Grader: "PSA"}
+
+	require.False(t, episodeTargetMatches(episode, purchase))
+}
+
 func setupReturnCore(t *testing.T, cert string, target int, order string) (*DB, *ConfirmedReturnStore, *inventory.ConfirmedReturnService, *mocks.DHReturnerMock, string) {
 	t.Helper()
 	db := setupTestDB(t)
@@ -125,7 +134,7 @@ func TestConfirmedReturnListingRepushesAfterDefinitiveAttributionRejection(t *te
 	const target = 467301
 	db, store, svc, fake, id := setupReturnCore(t, cert, target, "")
 	ctx := context.Background()
-	_, err := db.ExecContext(ctx, `INSERT INTO confirmed_dh_returns(id,idempotency_key,captured_purchase_id,dh_inventory_id,cert_number,grader,state,completed_at,listing_authorized_at,returned_order_id) VALUES('older-return','older-key','old-purchase',$1,$2,'PSA','completed',now(),now(),'ext-1101')`, target, cert)
+	_, err := db.ExecContext(ctx, `INSERT INTO confirmed_dh_returns(id,idempotency_key,captured_purchase_id,dh_inventory_id,cert_number,grader,captured_sale_id,state,completed_at,listing_authorized_at,returned_order_id) VALUES('older-return','older-key','old-purchase',$1,$2,'PSA','old-sale','completed',now(),now(),'ext-1101')`, target, cert)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `INSERT INTO dh_mutation_attempts(id,purchase_id,captured_purchase_id,dh_inventory_id,cert_number,grader,kind,phase,payload_identity,started_at,listing_retryable) VALUES('stale-list',$1,$1,$2,$3,'PSA','list','intake_patch_sync','old-list',now()-interval '10 minutes',true)`, id, target, cert)
 	require.NoError(t, err)

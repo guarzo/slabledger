@@ -20,6 +20,7 @@ type dhListingService struct {
 	purchaseLookup    DHListingPurchaseLookup
 	psaImporter       DHPSAImporter
 	lister            DHInventoryLister
+	deleter           DHInventoryDeleter
 	inventoryLookup   DHInventoryLookup
 	cardIDSaver       DHCardIDSaver
 	fieldsUpdater     DHListingFieldsUpdater
@@ -73,7 +74,12 @@ func WithDHListingPSAImporter(imp DHPSAImporter) DHListingServiceOption {
 
 // WithDHListingLister enables DH inventory status updates and channel sync.
 func WithDHListingLister(l DHInventoryLister) DHListingServiceOption {
-	return func(s *dhListingService) { s.lister = l }
+	return func(s *dhListingService) {
+		s.lister = l
+		if deleter, ok := l.(DHInventoryDeleter); ok {
+			s.deleter = deleter
+		}
+	}
 }
 
 func WithDHListingInventoryLookup(l DHInventoryLookup) DHListingServiceOption {
