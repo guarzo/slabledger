@@ -50,8 +50,8 @@ func TestHandleListPurchaseOnDHAttemptGate(t *testing.T) {
 			wantStatus: http.StatusConflict, wantCode: "dh_mutation_in_flight",
 		},
 		{
-			name: "retryable list failure reuses the replay permission", startedAt: time.Now().Add(-time.Minute), retryable: true,
-			wantStatus: http.StatusOK, wantListCalls: 1,
+			name: "stale retryable list replaces permission in this click", startedAt: time.Now().Add(-10 * time.Minute), retryable: true,
+			wantStatus: http.StatusOK, wantListCalls: 1, wantConfirmed: true,
 		},
 		{
 			name: "stale attempt asks for confirmation", startedAt: time.Now().Add(-10 * time.Minute),

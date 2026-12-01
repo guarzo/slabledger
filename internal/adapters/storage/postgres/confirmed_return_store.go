@@ -74,11 +74,6 @@ func (s *ConfirmedReturnStore) returnState(ctx context.Context, id string) (*inv
 	if err != nil {
 		return nil, err
 	}
-	if ep != nil && ep.State == "completed" && ep.CapturedPurchaseID != p.ID {
-		// A relinked purchase may share cert/inventory with a historical return.
-		// Completed receipt history is not an active operation for the new row.
-		ep = nil
-	}
 	a, err := s.openAttempt(ctx, p)
 	if err != nil {
 		return nil, err
@@ -93,7 +88,10 @@ func (s *ConfirmedReturnStore) returnState(ctx context.Context, id string) (*inv
 }
 func sameSale(a, b *string) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
 func episodeTargetMatches(e *inventory.ConfirmedReturnEpisode, p *inventory.Purchase) bool {
-	return e.CapturedPurchaseID == p.ID && e.DHInventoryID == p.DHInventoryID && e.CertNumber == p.CertNumber && e.Grader == p.Grader
+	return e.DHInventoryID == p.DHInventoryID && e.CertNumber == p.CertNumber && e.Grader == p.Grader
+}
+func episodeCaptureMatches(e *inventory.ConfirmedReturnEpisode, purchaseID string) bool {
+	return e != nil && e.CapturedPurchaseID == purchaseID
 }
 
 // ResolveReturn performs lifecycle/CAS resolution without creating an episode.
@@ -139,6 +137,13 @@ func (s *ConfirmedReturnStore) ResolveReturn(ctx context.Context, id string, req
 		}
 	}
 	e := state.Operation
+	if req.RepushIfReturnRejected && e != nil && e.State == "completed" && !episodeCaptureMatches(e, id) {
+		// A confirmed in-hand listing is a probe of a new sold cycle. Preserve
+		// retained-return holds globally, but do not replay a completed episode
+		// captured by a different, deleted purchase in this probe.
+		state.Operation = nil
+		e = nil
+	}
 	if inventory.CompletedByRepush(e) {
 		state.Operation = nil
 		e = nil

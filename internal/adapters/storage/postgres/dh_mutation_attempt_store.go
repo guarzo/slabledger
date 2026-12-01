@@ -74,10 +74,11 @@ func (s *ConfirmedReturnStore) PrepareDHMutation(ctx context.Context, id string,
 	open := state.PrecedingAttempt
 	if open != nil {
 		explicitList := req.AllowListingReplay && req.Kind == "list" && req.Phase == "intake_patch_sync" && req.Key == "" && req.ReturnOperationID == ""
-		// A retryable open attempt already has an explicit, identical replay
-		// boundary. Reuse it; only unresolved non-retryable attempts require the
-		// separate stale-confirmation abandonment gate.
-		if explicitList && !open.Retryable {
+		if explicitList && req.ReplaceFailedListing {
+			if !open.Retryable || !open.RecreateAllowed {
+				return nil, inventory.NewReturnConflict("dh_inventory_recreate_precondition_failed", "the prior DH failure did not authorize inventory replacement")
+			}
+		} else if explicitList {
 			if err := s.abandonStaleListingAttempt(ctx, open, req.AbandonStaleListingAttempt); err != nil {
 				return nil, err
 			}

@@ -12,13 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEpisodeTargetMatchesRejectsHistoryFromDeletedPurchase(t *testing.T) {
+func TestEpisodeCaptureRejectsHistoryFromDeletedPurchase(t *testing.T) {
 	episode := &inventory.ConfirmedReturnEpisode{
 		CapturedPurchaseID: "old-purchase", DHInventoryID: 467301, CertNumber: "162266257", Grader: "PSA",
 	}
-	purchase := &inventory.Purchase{ID: "current-purchase", DHInventoryID: 467301, CertNumber: "162266257", Grader: "PSA"}
-
-	require.False(t, episodeTargetMatches(episode, purchase))
+	require.False(t, episodeCaptureMatches(episode, "current-purchase"))
 }
 
 func setupReturnCore(t *testing.T, cert string, target int, order string) (*DB, *ConfirmedReturnStore, *inventory.ConfirmedReturnService, *mocks.DHReturnerMock, string) {

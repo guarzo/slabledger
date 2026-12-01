@@ -12,12 +12,9 @@ func TestPrepareDHListingFreshFence(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string
 		explicit, changed, returned bool
-		wantErr                     string
 	}{
-		{"explicit replay", true, false, false, ""},
-		{"automatic", false, false, false, "preceding_dh_mutation_uncertain"},
-		{"changed payload", true, true, false, "listing_request_changed"},
-		{"return hold", true, false, true, "confirmed_return_unresolved"},
+		{"explicit", true, false, false}, {"automatic", false, false, false},
+		{"changed payload", true, true, false}, {"return hold", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, s, _, _, id := setupReturnCore(t, "retry-cert", 42, "")
@@ -41,22 +38,52 @@ func TestPrepareDHListingFreshFence(t *testing.T) {
 				replay, prepareErr = s.PrepareDHMutation(c, id, req)
 				return prepareErr
 			})
-			if tc.wantErr == "" {
-				require.NoError(t, err)
-				require.NotNil(t, replay)
-				require.True(t, replay.Replaying)
+			require.ErrorIs(t, err, inventory.ErrReturnConflict)
+			require.Nil(t, replay)
+			var conflict *inventory.ReturnConflict
+			require.ErrorAs(t, err, &conflict)
+			if tc.explicit {
+				require.Equal(t, "dh_mutation_in_flight", conflict.Code)
 			} else {
-				require.ErrorIs(t, err, inventory.ErrReturnConflict)
-				require.Nil(t, replay)
-				var conflict *inventory.ReturnConflict
-				require.ErrorAs(t, err, &conflict)
-				require.Equal(t, tc.wantErr, conflict.Code)
+				require.Equal(t, "preceding_dh_mutation_uncertain", conflict.Code)
 			}
 			var enabled bool
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT listing_retryable FROM dh_mutation_attempts WHERE id=$1", a.ID).Scan(&enabled))
-			require.Equal(t, tc.wantErr != "", enabled)
+			require.True(t, enabled)
 		})
 	}
+}
+
+func TestPrepareDHListingRecreateReusesEligibleAttempt(t *testing.T) {
+	db, s, _, _, id := setupReturnCore(t, "recreate-cert", 42, "")
+	ctx := context.Background()
+	request := inventory.DHMutationRequest{Kind: "list", Phase: "intake_patch_sync", PayloadIdentity: "approved"}
+	var attempt *inventory.DHMutationAttempt
+	require.NoError(t, s.WithPurchaseMutation(ctx, id, func(c context.Context) error {
+		var err error
+		attempt, err = s.PrepareDHMutation(c, id, request)
+		return err
+	}))
+	attempt.RecreateAllowed = true
+	require.NoError(t, s.WithPurchaseMutation(ctx, id, func(c context.Context) error {
+		return s.EnableDHListingRetry(c, id, attempt)
+	}))
+
+	request.AllowListingReplay = true
+	request.ReplaceFailedListing = true
+	var replay *inventory.DHMutationAttempt
+	require.NoError(t, s.WithPurchaseMutation(ctx, id, func(c context.Context) error {
+		var err error
+		replay, err = s.PrepareDHMutation(c, id, request)
+		return err
+	}))
+
+	require.Equal(t, attempt.ID, replay.ID)
+	require.True(t, replay.Replaying)
+	var retryable, recreateAllowed bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT listing_retryable,listing_recreate_allowed FROM dh_mutation_attempts WHERE id=$1`, attempt.ID).Scan(&retryable, &recreateAllowed))
+	require.False(t, retryable)
+	require.False(t, recreateAllowed)
 }
 
 func TestDHListingRetryPermission(t *testing.T) {

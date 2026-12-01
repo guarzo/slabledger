@@ -31,6 +31,7 @@ func IsStaleDHMutationAttempt(a *DHMutationAttempt, now time.Time) bool {
 type DHMutationRequest struct {
 	AllowListingReplay         bool
 	AbandonStaleListingAttempt bool
+	ReplaceFailedListing       bool
 	Kind                       string
 	Phase                      string
 	Key                        string

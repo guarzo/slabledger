@@ -105,15 +105,23 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 		}
 		if attempt := state.PrecedingAttempt; attempt != nil {
 			retryableList := attempt.Retryable && attempt.Kind == "list" && attempt.Phase == "intake_patch_sync"
-			if !retryableList {
-				if !inventory.IsStaleDHMutationAttempt(attempt, time.Now()) {
-					writeConfirmedReturnError(w, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes."))
-					return
-				}
-				if r.URL.Query().Get("confirmStaleAttempt") != "true" {
-					writeConfirmedReturnError(w, inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?"))
-					return
-				}
+			recreating := r.URL.Query().Get("confirmDHRecreate") == "true"
+			stale := inventory.IsStaleDHMutationAttempt(attempt, time.Now())
+			switch {
+			case retryableList && recreating:
+				// Persisted 5xx eligibility was checked above; the store reuses the
+				// exact attempt instead of attempting another unkeyed PATCH first.
+			case retryableList && stale:
+				// A retryable old listing boundary is already an operator-approved
+				// explicit request. Let this click replace it, without a second popup.
+				r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
+			case !stale:
+				writeConfirmedReturnError(w, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes."))
+				return
+			case r.URL.Query().Get("confirmStaleAttempt") != "true":
+				writeConfirmedReturnError(w, inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?"))
+				return
+			default:
 				r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
 			}
 		}

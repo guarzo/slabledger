@@ -108,6 +108,7 @@ func (s *dhListingService) listCoordinated(ctx context.Context, cached *inventor
 			Kind: "list", Phase: "intake_patch_sync", PayloadIdentity: listingPayload(p),
 			AllowListingReplay:         manual,
 			AbandonStaleListingAttempt: manual && inventory.StaleDHListingAttemptConfirmed(ctx),
+			ReplaceFailedListing:       manual && isDHInventoryRecreateConfirmed(ctx),
 		}, nil
 	}, func(c context.Context, a *inventory.DHMutationAttempt) (*inventory.DHMutationSettlement, error) {
 		beforeDispatchFailure := func(err error) (*inventory.DHMutationSettlement, error) {
