@@ -49,6 +49,29 @@ func (s *ConfirmedReturnStore) PrepareDHMutation(ctx context.Context, id string,
 	p := state.Purchase
 	open := state.PrecedingAttempt
 	if open != nil {
+		explicitList := req.AllowListingReplay && req.Kind == "list" && req.Phase == "intake_patch_sync" && req.Key == "" && req.ReturnOperationID == ""
+		if explicitList {
+			if !inventory.IsStaleDHMutationAttempt(open, time.Now()) {
+				return nil, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes.")
+			}
+			if !req.AbandonStaleListingAttempt {
+				return nil, inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?")
+			}
+			result, updateErr := executor(ctx, s.db).ExecContext(ctx, `UPDATE dh_mutation_attempts SET outcome='abandoned',settled_at=clock_timestamp(),listing_retryable=false,receipt='abandoned by user after stale attempt confirmation' WHERE id=$1 AND outcome='open' AND started_at<=clock_timestamp()-($2::bigint * interval '1 millisecond')`, open.ID, inventory.StaleDHMutationAfter.Milliseconds())
+			if updateErr != nil {
+				return nil, updateErr
+			}
+			updated, rowsErr := result.RowsAffected()
+			if rowsErr != nil {
+				return nil, rowsErr
+			}
+			if updated != 1 {
+				return nil, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes.")
+			}
+			open = nil
+		}
+	}
+	if open != nil {
 		listReplay := req.AllowListingReplay && req.Kind == "list" && req.Phase == "intake_patch_sync" && req.Key == "" && open.Retryable && p.DHInventoryID > 0 && req.ReturnOperationID == ""
 		// PSA import is idempotent by cert; only the scheduler's unlinked
 		// intake can replay its immutable request, never another mutation kind.

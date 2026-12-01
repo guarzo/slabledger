@@ -148,6 +148,18 @@ type DHInventoryLister interface {
 	SyncChannels(ctx context.Context, inventoryID int, channels []string) error
 }
 
+type DHInventoryObservation struct {
+	Found       bool
+	InventoryID int
+	Status      string
+}
+
+// DHInventoryLookup verifies the authoritative DH target for a cert before
+// an explicit List-on-DH click mutates it.
+type DHInventoryLookup interface {
+	LookupInventoryByCert(ctx context.Context, certNumber string) (DHInventoryObservation, error)
+}
+
 // DHCardIDSaver persists DH card ID mappings for future lookups.
 type DHCardIDSaver interface {
 	SaveExternalID(ctx context.Context, cardName, setName, collectorNumber, provider, externalID string) error

@@ -91,6 +91,17 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 			writeError(w, http.StatusServiceUnavailable, "Returned listing state unavailable")
 			return
 		}
+		if attempt := state.PrecedingAttempt; attempt != nil {
+			if !inventory.IsStaleDHMutationAttempt(attempt, time.Now()) {
+				writeConfirmedReturnError(w, inventory.NewReturnConflict("dh_mutation_in_flight", "A DH update for this card is still in progress. Try again in a few minutes."))
+				return
+			}
+			if r.URL.Query().Get("confirmStaleAttempt") != "true" {
+				writeConfirmedReturnError(w, inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?"))
+				return
+			}
+			r = r.WithContext(inventory.WithStaleDHListingAttemptConfirmation(r.Context()))
+		}
 		if state.AwaitingListing {
 			if requireUser(w, r) == nil {
 				return
@@ -122,7 +133,12 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 	}
 	if result.Error != nil {
 		if errors.Is(result.Error, inventory.ErrReturnConflict) {
-			writeConfirmedReturnError(w, result.Error)
+			writeDHListingMutationError(w, result.Error)
+			return
+		}
+		var nonMutation *inventory.DHNonMutationError
+		if errors.As(result.Error, &nonMutation) {
+			writeDHListingMutationError(w, result.Error)
 			return
 		}
 		if errors.Is(result.Error, dhlisting.ErrPSAKeysExhausted) {
@@ -141,7 +157,12 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 		// Prefer the upstream reason captured per-cert by the service.
 		if certErr, ok := result.FailedCerts[p.CertNumber]; ok && certErr != nil {
 			if errors.Is(certErr, inventory.ErrReturnConflict) {
-				writeConfirmedReturnError(w, certErr)
+				writeDHListingMutationError(w, certErr)
+				return
+			}
+			var nonMutation *inventory.DHNonMutationError
+			if errors.As(certErr, &nonMutation) {
+				writeDHListingMutationError(w, certErr)
 				return
 			}
 			h.logger.Warn(r.Context(), "dh listing: per-cert failure",
@@ -185,6 +206,19 @@ func (h *CampaignsHandler) HandleListPurchaseOnDH(w http.ResponseWriter, r *http
 	}
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+func writeDHListingMutationError(w http.ResponseWriter, err error) {
+	var nonMutation *inventory.DHNonMutationError
+	if !errors.As(err, &nonMutation) {
+		writeConfirmedReturnError(w, err)
+		return
+	}
+	status := http.StatusConflict
+	if nonMutation.Code == "dh_inventory_lookup_failed" {
+		status = http.StatusBadGateway
+	}
+	writeJSON(w, status, map[string]string{"error": boundedReturnText(nonMutation.Message, 1024), "code": boundedReturnText(nonMutation.Code, 128)})
 }
 
 // triggerDHListingByPurchaseID looks up the cert for a purchase and triggers

@@ -300,6 +300,48 @@ var _ inventory.DHSaleRecorder = (*InventoryAdapter)(nil)
 var _ dh.PSAKeyRotator = (*InventoryAdapter)(nil)
 var _ dhlisting.PSAKeyRotator = (*InventoryAdapter)(nil)
 
+// --- DHInventoryLookup adapter ---
+
+type InventoryLookupAdapter struct {
+	client interface {
+		ListInventory(ctx context.Context, filters dh.InventoryFilters) (*dh.InventoryListResponse, error)
+	}
+}
+
+func NewInventoryLookupAdapter(client interface {
+	ListInventory(ctx context.Context, filters dh.InventoryFilters) (*dh.InventoryListResponse, error)
+}) *InventoryLookupAdapter {
+	return &InventoryLookupAdapter{client: client}
+}
+
+func (a *InventoryLookupAdapter) LookupInventoryByCert(ctx context.Context, certNumber string) (dhlisting.DHInventoryObservation, error) {
+	for page := 1; page <= maxSnapshotPages; page++ {
+		resp, err := a.client.ListInventory(ctx, dh.InventoryFilters{
+			CertNumber: certNumber,
+			Page:       page,
+			PerPage:    snapshotPageSize,
+		})
+		if err != nil {
+			return dhlisting.DHInventoryObservation{}, err
+		}
+		for _, item := range resp.Items {
+			if item.CertNumber == certNumber {
+				return dhlisting.DHInventoryObservation{
+					Found:       true,
+					InventoryID: item.DHInventoryID,
+					Status:      item.Status,
+				}, nil
+			}
+		}
+		if len(resp.Items) < snapshotPageSize {
+			return dhlisting.DHInventoryObservation{}, nil
+		}
+	}
+	return dhlisting.DHInventoryObservation{}, fmt.Errorf("DH inventory cert lookup: exceeded max pages (%d)", maxSnapshotPages)
+}
+
+var _ dhlisting.DHInventoryLookup = (*InventoryLookupAdapter)(nil)
+
 // --- DHInventorySnapshotFetcher adapter ---
 
 // snapshotPageSize matches the inventory poll scheduler; DH accepts up to 100/page.

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
 	"github.com/guarzo/slabledger/internal/domain/dhlisting"
@@ -21,6 +23,89 @@ func newTestHandlerWithDHListing(svc *mocks.MockInventoryService, dhSvc dhlistin
 		WithFinanceService(&mocks.MockFinanceService{}),
 		WithExportService(&mocks.MockExportService{}),
 		WithDHListingService(dhSvc))
+}
+
+func TestHandleListPurchaseOnDHAttemptGate(t *testing.T) {
+	const purchaseID = "p-attempt"
+	received := "2026-04-16T00:00:00Z"
+	purchase := &inventory.Purchase{
+		ID: purchaseID, CertNumber: "CERT-ATTEMPT", ReceivedAt: &received,
+		DHInventoryID: 42, DHStatus: inventory.DHStatusInStock, ReviewedPriceCents: 50000,
+	}
+
+	tests := []struct {
+		name          string
+		startedAt     time.Time
+		confirm       bool
+		wantStatus    int
+		wantCode      string
+		wantListCalls int
+		wantConfirmed bool
+	}{
+		{
+			name: "fresh attempt blocks", startedAt: time.Now().Add(-time.Minute),
+			wantStatus: http.StatusConflict, wantCode: "dh_mutation_in_flight",
+		},
+		{
+			name: "stale attempt asks for confirmation", startedAt: time.Now().Add(-10 * time.Minute),
+			wantStatus: http.StatusConflict, wantCode: "stale_dh_attempt_confirmation_required",
+		},
+		{
+			name: "confirmed stale attempt continues", startedAt: time.Now().Add(-10 * time.Minute), confirm: true,
+			wantStatus: http.StatusOK, wantListCalls: 1, wantConfirmed: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			listCalls := 0
+			listing := &mocks.MockDHListingService{ListPurchasesFn: func(ctx context.Context, _ []string) dhlisting.DHListingResult {
+				listCalls++
+				if inventory.StaleDHListingAttemptConfirmed(ctx) != tt.wantConfirmed {
+					t.Errorf("stale confirmation = %v, want %v", inventory.StaleDHListingAttemptConfirmed(ctx), tt.wantConfirmed)
+				}
+				return dhlisting.DHListingResult{Listed: 1, Total: 1}
+			}}
+			state := &mocks.ConfirmedReturnServiceMock{GetReturnStateFn: func(context.Context, string) (*inventory.ConfirmedReturnState, error) {
+				return &inventory.ConfirmedReturnState{
+					Purchase:         purchase,
+					PrecedingAttempt: &inventory.DHMutationAttempt{ID: "attempt-1", StartedAt: tt.startedAt},
+				}, nil
+			}}
+			h := NewCampaignsHandler(
+				&mocks.MockInventoryService{GetPurchaseFn: func(context.Context, string) (*inventory.Purchase, error) { return purchase, nil }},
+				nil, nil, nil, mocks.NewMockLogger(), nil,
+				WithConfirmedReturnService(state), WithDHListingService(listing),
+			)
+			path := "/api/purchases/" + purchaseID + "/list-on-dh"
+			if tt.confirm {
+				path += "?confirmStaleAttempt=true"
+			}
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.SetPathValue("purchaseId", purchaseID)
+			rec := httptest.NewRecorder()
+
+			h.HandleListPurchaseOnDH(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if tt.wantCode != "" {
+				var body struct {
+					Code string `json:"code"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if body.Code != tt.wantCode {
+					t.Errorf("code = %q, want %q", body.Code, tt.wantCode)
+				}
+			}
+			if listCalls != tt.wantListCalls {
+				t.Errorf("list calls = %d, want %d", listCalls, tt.wantListCalls)
+			}
+		})
+	}
 }
 
 func TestHandleListPurchaseOnDH(t *testing.T) {
@@ -299,6 +384,17 @@ func TestHandleListPurchaseOnDH(t *testing.T) {
 			},
 			wantStatus:    http.StatusConflict,
 			wantErrSubstr: "dismissed",
+		},
+		{
+			name:        "DH reports item sold → 409 with plain sale message",
+			getPurchase: func(ctx context.Context, id string) (*inventory.Purchase, error) { return readyPurchase(), nil },
+			listFn: func(ctx context.Context, certs []string) dhlisting.DHListingResult {
+				return dhlisting.DHListingResult{Listed: 0, Total: 1, FailedCerts: map[string]error{
+					"CERT123": inventory.NewDHNonMutationError("dh_inventory_sold", "DH reports this card as sold. It was not listed again; record the sale in SlabLedger.", nil),
+				}}
+			},
+			wantStatus:    http.StatusConflict,
+			wantErrSubstr: "reports this card as sold",
 		},
 		{
 			name:        "listings paused → 409 with pause-specific message",

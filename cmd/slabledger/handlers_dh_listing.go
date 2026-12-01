@@ -15,6 +15,7 @@ func buildHTTPListingService(ctx context.Context, in handlerInputs) dhlisting.Se
 	opts := []dhlisting.DHListingServiceOption{
 		dhlisting.WithDHListingMutationCoordinator(in.MutationCoordinator, in.ReturnStore, in.ReturnStore),
 		dhlisting.WithDHListingLister(dhadapter.NewInventoryAdapter(in.DHClient).WithMutationReceipts()),
+		dhlisting.WithDHListingInventoryLookup(dhadapter.NewInventoryLookupAdapter(in.DHClient)),
 		dhlisting.WithDHListingPSAImporter(dhadapter.NewPSAImporterAdapter(in.DHClient)),
 	}
 	if in.PurchaseStore != nil {

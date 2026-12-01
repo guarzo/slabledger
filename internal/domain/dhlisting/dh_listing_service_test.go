@@ -113,6 +113,45 @@ func (m *mockUnlistedClearer) ClearDHUnlistedDetectedAt(_ context.Context, purch
 	return m.err
 }
 
+type mockInventoryLookup struct {
+	observation DHInventoryObservation
+	err         error
+	calls       int
+}
+
+func (m *mockInventoryLookup) LookupInventoryByCert(context.Context, string) (DHInventoryObservation, error) {
+	m.calls++
+	return m.observation, m.err
+}
+
+type mutatingResetter struct {
+	purchase *inventory.Purchase
+	calls    int
+}
+
+func (m *mutatingResetter) ResetDHFieldsForRepush(context.Context, string) error {
+	m.calls++
+	m.purchase.DHInventoryID = 0
+	m.purchase.DHStatus = ""
+	m.purchase.DHPushStatus = inventory.DHPushStatusPending
+	return nil
+}
+
+func (m *mutatingResetter) ResetDHFieldsForRepushDueToDelete(context.Context, string) error {
+	return m.ResetDHFieldsForRepush(context.Background(), m.purchase.ID)
+}
+
+type recordingLister struct {
+	inventoryIDs []int
+}
+
+func (m *recordingLister) UpdateInventoryStatus(_ context.Context, inventoryID int, _ inventory.DHInventoryStatusUpdate) (int, error) {
+	m.inventoryIDs = append(m.inventoryIDs, inventoryID)
+	return 50000, nil
+}
+
+func (m *recordingLister) SyncChannels(context.Context, int, []string) error { return nil }
+
 type mockEventRecorder struct {
 	events []dhevents.Event
 	err    error
@@ -777,6 +816,125 @@ func TestListPurchases_StaleInventoryID(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExplicitListRepushesInventoryMissingFromDHInSameRequest(t *testing.T) {
+	purchase := &inventory.Purchase{
+		ID: "p-missing", CertNumber: "MISSING-1", DHInventoryID: 647475,
+		ReviewedPriceCents: 50000, DHStatus: inventory.DHStatusInStock,
+	}
+	lookup := &mockPurchaseLookup{purchases: map[string]*inventory.Purchase{purchase.CertNumber: purchase}}
+	remote := &mockInventoryLookup{observation: DHInventoryObservation{Found: false}}
+	resetter := &mutatingResetter{purchase: purchase}
+	importer := &countingImporter{results: []DHPSAImportResult{{
+		CertNumber: purchase.CertNumber, Resolution: PSAImportStatusMatched,
+		DHCardID: 77, DHInventoryID: 900001, DHStatus: inventory.DHStatusInStock,
+	}}}
+	lister := &recordingLister{}
+	svc := newTestService(t, lookup,
+		WithDHListingLister(lister),
+		WithDHListingInventoryLookup(remote),
+		WithDHListingResetter(resetter),
+		WithDHListingPSAImporter(importer),
+		WithDHListingFieldsUpdater(&mockFieldsUpdater{}),
+	)
+
+	result := svc.(ExplicitListingService).ListPurchaseExplicit(context.Background(), purchase.ID, purchase.CertNumber, "")
+
+	if result.Listed != 1 {
+		t.Fatalf("Listed = %d, want 1; failures=%v", result.Listed, result.FailedCerts)
+	}
+	if remote.calls != 1 || resetter.calls != 1 || importer.calls != 1 {
+		t.Fatalf("preflight/reset/import calls = %d/%d/%d, want 1/1/1", remote.calls, resetter.calls, importer.calls)
+	}
+	if len(lister.inventoryIDs) != 1 || lister.inventoryIDs[0] != 900001 {
+		t.Fatalf("listed inventory IDs = %v, want [900001]", lister.inventoryIDs)
+	}
+}
+
+func TestExplicitListPatchesWhenDHIsInStockButLocalCacheSaysListed(t *testing.T) {
+	purchase := &inventory.Purchase{
+		ID: "p-drifted", CertNumber: "DRIFT-1", DHInventoryID: 42,
+		ReviewedPriceCents: 50000, DHStatus: inventory.DHStatusListed,
+		DHListingPriceCents: 50000, DHChannelsJSON: `["ebay","shopify"]`,
+	}
+	lookup := &mockPurchaseLookup{purchases: map[string]*inventory.Purchase{purchase.CertNumber: purchase}}
+	remote := &mockInventoryLookup{observation: DHInventoryObservation{
+		Found: true, InventoryID: 42, Status: inventory.DHStatusInStock,
+	}}
+	lister := &recordingLister{}
+	svc := newTestService(t, lookup,
+		WithDHListingLister(lister),
+		WithDHListingInventoryLookup(remote),
+	)
+
+	result := svc.(ExplicitListingService).ListPurchaseExplicit(context.Background(), purchase.ID, purchase.CertNumber, "")
+
+	if result.Listed != 1 {
+		t.Fatalf("Listed = %d, want 1; failures=%v", result.Listed, result.FailedCerts)
+	}
+	if len(lister.inventoryIDs) != 1 || lister.inventoryIDs[0] != 42 {
+		t.Fatalf("PATCH inventory IDs = %v, want [42]", lister.inventoryIDs)
+	}
+}
+
+func TestExplicitListPatchesWhenLocalStatusIsInStockButDHIsListed(t *testing.T) {
+	purchase := &inventory.Purchase{
+		ID: "p-remote-listed", CertNumber: "REMOTE-LISTED-1", DHInventoryID: 42,
+		ReviewedPriceCents: 50000, DHStatus: inventory.DHStatusInStock,
+		DHListingPriceCents: 50000, DHChannelsJSON: `["ebay","shopify"]`,
+	}
+	lookup := &mockPurchaseLookup{purchases: map[string]*inventory.Purchase{purchase.CertNumber: purchase}}
+	remote := &mockInventoryLookup{observation: DHInventoryObservation{
+		Found: true, InventoryID: 42, Status: inventory.DHStatusListed,
+	}}
+	lister := &recordingLister{}
+	svc := newTestService(t, lookup,
+		WithDHListingLister(lister),
+		WithDHListingInventoryLookup(remote),
+	)
+
+	result := svc.(ExplicitListingService).ListPurchaseExplicit(context.Background(), purchase.ID, purchase.CertNumber, "")
+
+	if result.Listed != 1 {
+		t.Fatalf("Listed = %d, want 1; failures=%v", result.Listed, result.FailedCerts)
+	}
+	if len(lister.inventoryIDs) != 1 || lister.inventoryIDs[0] != 42 {
+		t.Fatalf("PATCH inventory IDs = %v, want [42]", lister.inventoryIDs)
+	}
+}
+
+func TestExplicitListRefusesInventorySoldOnDH(t *testing.T) {
+	purchase := &inventory.Purchase{
+		ID: "p-sold", CertNumber: "SOLD-1", DHInventoryID: 467301,
+		ReviewedPriceCents: 50000, DHStatus: inventory.DHStatusInStock,
+	}
+	lookup := &mockPurchaseLookup{purchases: map[string]*inventory.Purchase{purchase.CertNumber: purchase}}
+	remote := &mockInventoryLookup{observation: DHInventoryObservation{
+		Found: true, InventoryID: 467301, Status: inventory.DHStatusSold,
+	}}
+	resetter := &mutatingResetter{purchase: purchase}
+	importer := &countingImporter{}
+	lister := &recordingLister{}
+	svc := newTestService(t, lookup,
+		WithDHListingLister(lister),
+		WithDHListingInventoryLookup(remote),
+		WithDHListingResetter(resetter),
+		WithDHListingPSAImporter(importer),
+	)
+
+	result := svc.(ExplicitListingService).ListPurchaseExplicit(context.Background(), purchase.ID, purchase.CertNumber, "")
+
+	if result.Listed != 0 {
+		t.Fatalf("Listed = %d, want 0", result.Listed)
+	}
+	failure := result.FailedCerts[purchase.CertNumber]
+	if failure == nil || !strings.Contains(failure.Error(), "sold") {
+		t.Fatalf("sold failure = %v, want user-facing sold error", failure)
+	}
+	if resetter.calls != 0 || importer.calls != 0 || len(lister.inventoryIDs) != 0 {
+		t.Fatalf("sold target mutated: reset=%d import=%d list=%v", resetter.calls, importer.calls, lister.inventoryIDs)
 	}
 }
 

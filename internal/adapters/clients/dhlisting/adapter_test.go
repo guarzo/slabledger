@@ -159,6 +159,31 @@ func fullPage(startID int) *dh.InventoryListResponse {
 	return &dh.InventoryListResponse{Items: items}
 }
 
+func TestInventoryLookupAdapter_LookupInventoryByCert(t *testing.T) {
+	client := &stubSnapshotClient{pages: []*dh.InventoryListResponse{{Items: []dh.InventoryListItem{
+		{DHInventoryID: 7, CertNumber: "other", Status: inventory.DHStatusInStock},
+		{DHInventoryID: 42, CertNumber: "target", Status: inventory.DHStatusSold},
+	}}}}
+	lookup := adapter.NewInventoryLookupAdapter(client)
+
+	observed, err := lookup.LookupInventoryByCert(context.Background(), "target")
+	require.NoError(t, err)
+	require.Equal(t, dhlisting.DHInventoryObservation{
+		Found: true, InventoryID: 42, Status: inventory.DHStatusSold,
+	}, observed)
+	require.Len(t, client.filters, 1)
+	require.Equal(t, "target", client.filters[0].CertNumber)
+}
+
+func TestInventoryLookupAdapter_MissingCert(t *testing.T) {
+	client := &stubSnapshotClient{pages: []*dh.InventoryListResponse{{Items: nil}}}
+
+	observed, err := adapter.NewInventoryLookupAdapter(client).LookupInventoryByCert(context.Background(), "missing")
+
+	require.NoError(t, err)
+	require.False(t, observed.Found)
+}
+
 // --- PSAImporterAdapter.PSAImport ---
 
 func TestPSAImporterAdapter_PSAImport_TranslatesItemsAndResults(t *testing.T) {
