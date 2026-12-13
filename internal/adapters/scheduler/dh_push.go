@@ -138,16 +138,19 @@ type DHPushScheduler struct {
 	config   DHPushConfig
 }
 
-// recordEvent emits an event to the recorder if present. Failures are logged but do not abort.
-func (s *DHPushScheduler) recordEvent(ctx context.Context, e dhevents.Event) {
+// recordEvent emits an event to the recorder if present. Failures are logged
+// but do not abort; it reports false only when a configured recorder failed.
+func (s *DHPushScheduler) recordEvent(ctx context.Context, e dhevents.Event) bool {
 	if s.eventRec == nil {
-		return
+		return true
 	}
 	if err := s.eventRec.Record(ctx, e); err != nil {
 		s.logger.Warn(ctx, "dh push: record event failed",
 			observability.String("type", string(e.Type)),
 			observability.Err(err))
+		return false
 	}
+	return true
 }
 
 // NewDHPushScheduler creates a new DH push scheduler.

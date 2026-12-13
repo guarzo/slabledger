@@ -45,11 +45,13 @@ func (s *DHPushScheduler) noteSkip(ctx context.Context, p inventory.Purchase, re
 	if s.lastSkip[p.ID] == reason {
 		return
 	}
+	if !s.recordSkipEvent(ctx, p, reason) {
+		return // retry the event on the next cycle
+	}
 	if s.lastSkip == nil {
 		s.lastSkip = map[string]string{}
 	}
 	s.lastSkip[p.ID] = reason
-	s.recordSkipEvent(ctx, p, reason)
 }
 
 func (s *DHPushScheduler) evaluateCoordinatedPurchase(ctx context.Context, cached inventory.Purchase, cfg inventory.DHPushConfig) (processResult, string) {

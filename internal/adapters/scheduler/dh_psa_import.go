@@ -214,8 +214,8 @@ func (s *DHPushScheduler) handlePartnerCardError(ctx context.Context, p inventor
 // recordSkipEvent emits a TypeSkipped event for a purchase that is staying
 // pending due to a transient error. The purchase is not moved to any new
 // status; this event exists solely so ops can audit why cycles are stalling.
-func (s *DHPushScheduler) recordSkipEvent(ctx context.Context, p inventory.Purchase, reason string) {
-	s.recordEvent(ctx, dhevents.Event{
+func (s *DHPushScheduler) recordSkipEvent(ctx context.Context, p inventory.Purchase, reason string) bool {
+	return s.recordEvent(ctx, dhevents.Event{
 		PurchaseID:     p.ID,
 		CertNumber:     p.CertNumber,
 		Type:           dhevents.TypeSkipped,

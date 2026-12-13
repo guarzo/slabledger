@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,9 @@ func TestDHPushCoordinatedSkipsAreVisible(t *testing.T) {
 		wantResult  processResult
 		wantImports int
 		wantReason  string
+		// recordFailsOnce fails the first event write; the next cycle retries it.
+		recordFailsOnce bool
+		wantEvents      int
 	}{
 		{
 			name:        "stale auto-list intake is superseded by psa_import",
@@ -49,11 +53,20 @@ func TestDHPushCoordinatedSkipsAreVisible(t *testing.T) {
 			assertErr:  inventory.NewReturnConflict("preceding_dh_mutation_uncertain", "preceding DH attempt a1 (list/intake_patch_sync) is unresolved"),
 			wantResult: processSkipped,
 			wantReason: "preceding_dh_mutation_uncertain",
+			wantEvents: 1,
 		},
 		{
 			name:       "unreceived card waits with a reason",
 			wantResult: processSkipped,
 			wantReason: "awaiting receipt",
+			wantEvents: 1,
+		},
+		{
+			name:            "failed event write is retried next cycle",
+			wantResult:      processSkipped,
+			wantReason:      "awaiting receipt",
+			recordFailsOnce: true,
+			wantEvents:      2,
 		},
 	}
 	for _, tt := range tests {
@@ -85,6 +98,14 @@ func TestDHPushCoordinatedSkipsAreVisible(t *testing.T) {
 			}}
 			reader := &mocks.PurchaseRepositoryMock{GetPurchaseFn: func(context.Context, string) (*inventory.Purchase, error) { cp := p; return &cp, nil }}
 			events := &mocks.MockEventRecorder{}
+			if tt.recordFailsOnce {
+				events.RecordFn = func(context.Context, dhevents.Event) error {
+					if len(events.Events) == 1 {
+						return errors.New("event store down")
+					}
+					return nil
+				}
+			}
 			s := NewDHPushScheduler(nil, &mocks.MockDHPushStatusUpdater{}, importer, &mocks.MockDHFieldsUpdater{}, &mocks.DHCardIDSaverMock{}, mocks.NewMockLogger(), DHPushConfig{},
 				WithDHPushMutationCoordinator(inventory.NewDHMutationCoordinator(scope, repo), scope, guards, reader),
 				WithDHPushConfigLoader(&mocks.InMemoryCampaignStore{}),
@@ -105,9 +126,10 @@ func TestDHPushCoordinatedSkipsAreVisible(t *testing.T) {
 				}
 				return
 			}
-			// Two cycles with the same reason record one event, not one per cycle.
-			if len(events.Events) != 1 {
-				t.Fatalf("events = %d, want 1: %+v", len(events.Events), events.Events)
+			// Two cycles with the same reason record one event, not one per
+			// cycle, unless the first write failed.
+			if len(events.Events) != tt.wantEvents {
+				t.Fatalf("events = %d, want %d: %+v", len(events.Events), tt.wantEvents, events.Events)
 			}
 			e := events.Events[0]
 			if e.Type != dhevents.TypeSkipped || e.Source != dhevents.SourceDHPush || e.CertNumber != p.CertNumber || !strings.Contains(e.Notes, tt.wantReason) {
