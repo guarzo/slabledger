@@ -134,8 +134,11 @@ type DHPushScheduler struct {
 	// lastSkip holds each purchase's last recorded skip reason; the push loop
 	// is single-goroutine, so it needs no lock.
 	lastSkip map[string]string
-	logger   observability.Logger
-	config   DHPushConfig
+	// psaKeysExhausted is set when every PSA key hit its limit this cycle, so
+	// the coordinated push stops sending imports until the next cycle.
+	psaKeysExhausted bool
+	logger           observability.Logger
+	config           DHPushConfig
 }
 
 // recordEvent emits an event to the recorder if present. Failures are logged
@@ -207,6 +210,7 @@ func (s *DHPushScheduler) push(ctx context.Context) {
 	if rotator, ok := s.psaImporter.(dh.PSAKeyRotator); ok {
 		rotator.ResetPSAKeyRotation()
 	}
+	s.psaKeysExhausted = false
 
 	pending, err := s.pendingLister.GetPurchasesByDHPushStatus(ctx, inventory.DHPushStatusPending, dhPushBatchLimit)
 	if err != nil {

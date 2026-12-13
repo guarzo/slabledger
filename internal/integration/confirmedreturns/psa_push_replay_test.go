@@ -26,7 +26,7 @@ func TestPSAPushReplay(t *testing.T) {
 		{name: "set enriched after attempt", resolution: dh.PSAImportStatusAlreadyListed},
 		{name: "batch rejected", batch: true, receipt: "batch_rejected"},
 		{name: "PSA error", resolution: dh.PSAImportStatusPSAError, receipt: "psa_error"},
-		{name: "rate limited", resolution: dh.PSAImportStatusPSAError, receipt: "rate_limited"},
+		{name: "rate limited", resolution: dh.PSAImportStatusPSAError, receipt: "rate_limit_exhausted"},
 		{name: "partner error", resolution: dh.PSAImportStatusPartnerCardError, receipt: "partner_card_error"},
 		{name: "unknown resolution", resolution: "private-provider-text", receipt: "unknown_resolution"},
 		{name: "transport", uncertain: true},

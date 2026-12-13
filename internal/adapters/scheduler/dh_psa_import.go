@@ -15,8 +15,9 @@ import (
 // psaImportMaxAttempts caps total psa_import attempts per purchase per cycle,
 // including the original call. This is a safety ceiling — the rotator itself
 // returns false once keys are exhausted, so the loop typically exits earlier.
-// 8 is well above any realistic PSA_ACCESS_TOKEN count.
-const psaImportMaxAttempts = 8
+// It must stay above the PSA_ACCESS_TOKEN key count (9 in production), or the
+// last keys are never tried.
+const psaImportMaxAttempts = 16
 
 // DHPushPSAImporter submits PSA-graded certs via DH's psa_import endpoint.
 // This is the scheduler's primary cert intake path — psa_import does PSA

@@ -138,3 +138,113 @@ func TestDHPushCoordinatedSkipsAreVisible(t *testing.T) {
 		})
 	}
 }
+
+// DH sends "Daily PSA API limit reached" without the rate_limited flag. The
+// coordinated push must rotate to the next PSA key and retry the cert inside
+// one attempt, and once every key is spent stop importing for that cycle.
+func TestDHPushCoordinatedRotatesPSAKeys(t *testing.T) {
+	limit := dh.PSAImportResult{Resolution: dh.PSAImportStatusPSAError, Error: "Daily PSA API limit reached"}
+	tests := []struct {
+		name string
+		// limited is how many leading psa_import calls hit the PSA limit.
+		limited      int
+		keysLeft     int
+		wantMatched  int
+		wantImports  int
+		wantRotates  int
+		wantReceipts []string
+		wantReasons  []string
+	}{
+		{
+			name:         "rotates past limited keys and matches both cards",
+			limited:      2,
+			keysLeft:     8,
+			wantMatched:  2,
+			wantImports:  4, // card 1: limit, limit, ok; card 2: ok
+			wantRotates:  2,
+			wantReceipts: []string{"psa-import:matched:77", "psa-import:matched:77"},
+		},
+		{
+			name:         "all keys spent stops imports for the rest of the cycle",
+			limited:      100,
+			keysLeft:     2,
+			wantImports:  3, // card 1 tries all three keys; card 2 is never sent
+			wantRotates:  3,
+			wantReceipts: []string{"psa-import:rate_limit_exhausted"},
+			wantReasons:  []string{"rate_limit_exhausted: Daily PSA API limit reached", "rate_limit_exhausted: every PSA key hit its limit"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			received := "2026-12-13 03:42:00Z"
+			cards := map[string]inventory.Purchase{}
+			for _, id := range []string{"p1", "p2"} {
+				cards[id] = inventory.Purchase{ID: id, CampaignID: "c1", CertNumber: "cert-" + id, Grader: "PSA", CardName: "Gengar", SetName: "Set", CardNumber: "50", BuyCostCents: 1000, DHPushStatus: inventory.DHPushStatusPending, ReceivedAt: &received}
+			}
+			scope := &mocks.PurchaseMutationScopeMock{WithPurchaseMutationFn: func(c context.Context, _ string, fn func(context.Context) error) error { return fn(c) }}
+			guards := &mocks.DHMutationGuardsMock{GetReturnStateFn: func(_ context.Context, id string) (*inventory.ConfirmedReturnState, error) {
+				cp := cards[id]
+				return &inventory.ConfirmedReturnState{Purchase: &cp}, nil
+			}}
+			prepared := 0
+			var receipts []string
+			repo := &mocks.ConfirmedReturnRepositoryMock{
+				PrepareDHMutationFn: func(_ context.Context, id string, r inventory.DHMutationRequest) (*inventory.DHMutationAttempt, error) {
+					prepared++
+					return &inventory.DHMutationAttempt{ID: id + "-attempt", CapturedPurchaseID: id, Kind: r.Kind, Phase: r.Phase, PayloadIdentity: r.PayloadIdentity}, nil
+				},
+				SettleDHMutationFn: func(_ context.Context, _ string, _ *inventory.DHMutationAttempt, r inventory.DHMutationSettlement) error {
+					receipts = append(receipts, r.Receipt)
+					return nil
+				},
+			}
+			importer := &mocks.DHPSAImportRotatorMock{KeysLeft: tt.keysLeft}
+			importer.PSAImportFn = func(_ context.Context, items []dh.PSAImportItem) (*dh.PSAImportResponse, error) {
+				if importer.Calls <= tt.limited {
+					r := limit
+					r.CertNumber = items[0].CertNumber
+					return &dh.PSAImportResponse{Success: true, Results: []dh.PSAImportResult{r}}, nil
+				}
+				return &dh.PSAImportResponse{Success: true, Results: []dh.PSAImportResult{{CertNumber: items[0].CertNumber, Resolution: dh.PSAImportStatusMatched, DHInventoryID: 77, DHCardID: 54851}}}, nil
+			}
+			reader := &mocks.PurchaseRepositoryMock{
+				GetPurchaseFn: func(_ context.Context, id string) (*inventory.Purchase, error) { cp := cards[id]; return &cp, nil },
+				GetPurchasesByDHPushStatusFn: func(context.Context, string, int) ([]inventory.Purchase, error) {
+					return []inventory.Purchase{cards["p1"], cards["p2"]}, nil
+				},
+			}
+			events := &mocks.MockEventRecorder{}
+			s := NewDHPushScheduler(reader, &mocks.MockDHPushStatusUpdater{}, importer, &mocks.MockDHFieldsUpdater{}, &mocks.DHCardIDSaverMock{}, mocks.NewMockLogger(), DHPushConfig{},
+				WithDHPushMutationCoordinator(inventory.NewDHMutationCoordinator(scope, repo), scope, guards, reader),
+				WithDHPushConfigLoader(&mocks.InMemoryCampaignStore{}),
+				WithDHPushEventRecorder(events))
+
+			s.push(ctx)
+
+			if importer.Calls != tt.wantImports || importer.RotateCalls != tt.wantRotates {
+				t.Fatalf("psa_import calls = %d, rotations = %d; want %d, %d", importer.Calls, importer.RotateCalls, tt.wantImports, tt.wantRotates)
+			}
+			// One attempt per card that reached DH, each settled once: a key
+			// retry never leaves an open attempt behind.
+			if prepared != len(tt.wantReceipts) || strings.Join(receipts, ",") != strings.Join(tt.wantReceipts, ",") {
+				t.Fatalf("prepared = %d, receipts = %v; want %v", prepared, receipts, tt.wantReceipts)
+			}
+			if len(events.Events) != len(tt.wantReasons) {
+				t.Fatalf("events = %+v, want reasons %v", events.Events, tt.wantReasons)
+			}
+			for i, want := range tt.wantReasons {
+				if !strings.Contains(events.Events[i].Notes, want) {
+					t.Fatalf("event %d notes = %q, want %q", i, events.Events[i].Notes, want)
+				}
+			}
+
+			// The next cycle resets rotation and sends imports again.
+			before := importer.Calls
+			s.push(ctx)
+			if importer.ResetCalls != 2 || importer.Calls == before {
+				t.Fatalf("next cycle: resets = %d, new imports = %d; want 2 resets and new imports", importer.ResetCalls, importer.Calls-before)
+			}
+		})
+	}
+}
