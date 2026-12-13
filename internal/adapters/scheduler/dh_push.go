@@ -131,20 +131,26 @@ type DHPushScheduler struct {
 	holdSetter    DHPushHoldSetter
 	relister      DHPushRelister
 	eventRec      dhevents.Recorder
-	logger        observability.Logger
-	config        DHPushConfig
+	// lastSkip holds each purchase's last recorded skip reason; the push loop
+	// is single-goroutine, so it needs no lock.
+	lastSkip map[string]string
+	logger   observability.Logger
+	config   DHPushConfig
 }
 
-// recordEvent emits an event to the recorder if present. Failures are logged but do not abort.
-func (s *DHPushScheduler) recordEvent(ctx context.Context, e dhevents.Event) {
+// recordEvent emits an event to the recorder if present. Failures are logged
+// but do not abort; it reports false only when a configured recorder failed.
+func (s *DHPushScheduler) recordEvent(ctx context.Context, e dhevents.Event) bool {
 	if s.eventRec == nil {
-		return
+		return true
 	}
 	if err := s.eventRec.Record(ctx, e); err != nil {
 		s.logger.Warn(ctx, "dh push: record event failed",
 			observability.String("type", string(e.Type)),
 			observability.Err(err))
+		return false
 	}
+	return true
 }
 
 // NewDHPushScheduler creates a new DH push scheduler.

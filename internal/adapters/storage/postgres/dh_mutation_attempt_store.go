@@ -35,7 +35,10 @@ func (s *ConfirmedReturnStore) abandonStaleListingAttempt(ctx context.Context, o
 	if !confirmed {
 		return inventory.NewReturnConflict("stale_dh_attempt_confirmation_required", "An earlier DH attempt on this card never finished. Clear it and list now?")
 	}
-	result, err := executor(ctx, s.db).ExecContext(ctx, `UPDATE dh_mutation_attempts SET outcome='abandoned',settled_at=clock_timestamp(),listing_retryable=false,listing_recreate_allowed=false,receipt='abandoned by user after stale attempt confirmation' WHERE id=$1 AND outcome='open' AND started_at<=clock_timestamp()-($2::bigint * interval '1 millisecond')`, open.ID, inventory.StaleDHMutationAfter.Milliseconds())
+	return s.abandonStaleAttempt(ctx, open, "abandoned by user after stale attempt confirmation")
+}
+func (s *ConfirmedReturnStore) abandonStaleAttempt(ctx context.Context, open *inventory.DHMutationAttempt, receipt string) error {
+	result, err := executor(ctx, s.db).ExecContext(ctx, `UPDATE dh_mutation_attempts SET outcome='abandoned',settled_at=clock_timestamp(),listing_retryable=false,listing_recreate_allowed=false,receipt=$3 WHERE id=$1 AND outcome='open' AND started_at<=clock_timestamp()-($2::bigint * interval '1 millisecond')`, open.ID, inventory.StaleDHMutationAfter.Milliseconds(), receipt)
 	if err != nil {
 		return err
 	}
@@ -84,6 +87,14 @@ func (s *ConfirmedReturnStore) PrepareDHMutation(ctx context.Context, id string,
 			}
 			open = nil
 		}
+	}
+	// The scheduler's cert-keyed psa_import replaces a stale auto-list intake
+	// that never linked DH inventory; see inventory.SupersedableIntakeListing.
+	if req.Kind == "push" && req.Phase == "psa_import" && req.Key == "" && req.ReturnOperationID == "" && inventory.SupersedableIntakeListing(open, p, time.Now()) {
+		if err := s.abandonStaleAttempt(ctx, open, "superseded by scheduler psa_import"); err != nil {
+			return nil, err
+		}
+		open = nil
 	}
 	if open != nil {
 		listReplay := req.AllowListingReplay && req.Kind == "list" && req.Phase == "intake_patch_sync" && req.Key == "" && open.Retryable && p.DHInventoryID > 0 && req.ReturnOperationID == ""

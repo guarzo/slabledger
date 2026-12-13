@@ -15,6 +15,8 @@ type DHMutationGuardsMock struct {
 	ObservationTimeFn          func(context.Context) (time.Time, error)
 	ApplyDHObservationFn       func(context.Context, string, int, time.Time, func(context.Context) error) (bool, error)
 	ApplyDHSoldObservationFn   func(context.Context, string, string, int, time.Time, func(context.Context) error) (bool, error)
+	// GetReturnStateFn backs callers that read return state from their guards.
+	GetReturnStateFn func(context.Context, string) (*inventory.ConfirmedReturnState, error)
 }
 
 var _ inventory.DHMutationGuards = (*DHMutationGuardsMock)(nil)
@@ -54,4 +56,10 @@ func (m *DHMutationGuardsMock) ApplyDHSoldObservation(ctx context.Context, id, s
 		return m.ApplyDHSoldObservationFn(ctx, id, sale, target, at, fn)
 	}
 	return false, nil
+}
+func (m *DHMutationGuardsMock) GetReturnState(ctx context.Context, id string) (*inventory.ConfirmedReturnState, error) {
+	if m.GetReturnStateFn != nil {
+		return m.GetReturnStateFn(ctx, id)
+	}
+	return nil, inventory.NewReturnConflict("missing_mock_state", "no return state configured")
 }
