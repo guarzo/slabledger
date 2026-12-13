@@ -9,6 +9,7 @@ import (
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
 	"github.com/guarzo/slabledger/internal/domain/pricing"
+	"time"
 )
 
 func WithDHPushMutationCoordinator(c *inventory.DHMutationCoordinator, scope inventory.PurchaseMutationScope, g inventory.DHMutationGuards, p inventory.DHSalePurchaseReader) DHPushOption {
@@ -21,12 +22,43 @@ func WithDHPushMutationCoordinator(c *inventory.DHMutationCoordinator, scope inv
 	}
 }
 func (s *DHPushScheduler) processCoordinatedPurchase(ctx context.Context, cached inventory.Purchase, cfg inventory.DHPushConfig) processResult {
+	result, reason := s.evaluateCoordinatedPurchase(ctx, cached, cfg)
+	s.noteSkip(ctx, cached, result, reason)
+	return result
+}
+
+// noteSkip logs every skip with its reason and records a skipped DH event when
+// a purchase's skip reason changes, so a fenced row is visible without one
+// event per cycle.
+func (s *DHPushScheduler) noteSkip(ctx context.Context, p inventory.Purchase, result processResult, reason string) {
+	if result != processSkipped {
+		delete(s.lastSkip, p.ID)
+		return
+	}
+	if reason == "" {
+		reason = "skipped without a recorded reason"
+	}
+	s.logger.Info(ctx, "dh push: skipped",
+		observability.String("purchaseID", p.ID),
+		observability.String("cert", p.CertNumber),
+		observability.String("reason", reason))
+	if s.lastSkip[p.ID] == reason {
+		return
+	}
+	if s.lastSkip == nil {
+		s.lastSkip = map[string]string{}
+	}
+	s.lastSkip[p.ID] = reason
+	s.recordSkipEvent(ctx, p, reason)
+}
+
+func (s *DHPushScheduler) evaluateCoordinatedPurchase(ctx context.Context, cached inventory.Purchase, cfg inventory.DHPushConfig) (processResult, string) {
 	if !inventory.DHDependenciesPresent(s.coordinator, s.scope, s.guards, s.purchaseReader, s.psaImporter, s.fieldsUpdater, s.statusUpdater, s.cardIDSaver, s.configLoader) {
-		return processSkipped
+		return processSkipped, "coordination_unavailable: push dependencies missing"
 	}
 	outcome := processSkipped
 	push, relist := false, false
-	var cert string
+	var cert, reason string
 	err := s.scope.WithPurchaseMutation(ctx, cached.ID, func(c context.Context) error {
 		p, e := s.purchaseReader.GetPurchase(c, cached.ID)
 		if e != nil {
@@ -42,7 +74,7 @@ func (s *DHPushScheduler) processCoordinatedPurchase(ctx context.Context, cached
 		if e != nil {
 			return e
 		}
-		if a := state.PrecedingAttempt; a != nil && a.Kind == "push" && a.Phase == "psa_import" {
+		if a := state.PrecedingAttempt; a != nil && ((a.Kind == "push" && a.Phase == "psa_import") || inventory.SupersedableIntakeListing(a, p, time.Now())) {
 			push = true
 			return nil
 		}
@@ -58,6 +90,7 @@ func (s *DHPushScheduler) processCoordinatedPurchase(ctx context.Context, cached
 		}
 		cfg = *freshConfig
 		if state.Sale != nil {
+			reason = "purchase has a current sale"
 			return nil
 		}
 		cert = p.CertNumber
@@ -78,31 +111,43 @@ func (s *DHPushScheduler) processCoordinatedPurchase(ctx context.Context, cached
 		if p.CertNumber == "" {
 			if s.markUnmatched(c, *p, "purchase has no cert number") {
 				outcome = processUnmatched
+			} else {
+				reason = "failed to mark unmatched"
 			}
 			return nil
 		}
 		if hold := dhlisting.EvaluateHoldTriggers(p, cfg); hold != "" {
-			outcome = s.setHeld(c, *p, hold)
+			if outcome = s.setHeld(c, *p, hold); outcome == processSkipped {
+				reason = "failed to hold: " + hold
+			}
 			return nil
 		}
-		if !p.IsReceivedOrShipped() || p.DHPushStatus != inventory.DHPushStatusPending {
+		if !p.IsReceivedOrShipped() {
+			reason = "awaiting receipt"
+			return nil
+		}
+		if p.DHPushStatus != inventory.DHPushStatusPending {
+			reason = "push status is " + string(p.DHPushStatus)
 			return nil
 		}
 		push = true
 		return nil
 	})
 	if err != nil {
-		return processSkipped
+		return processSkipped, err.Error()
 	}
 	if relist {
 		result := s.relister.ListPurchases(ctx, []string{cert})
 		if result.Listed > 0 || (result.Total > 0 && result.Synced == result.Total) {
-			return processMatched
+			return processMatched, ""
 		}
-		return processSkipped
+		if result.Error != nil {
+			return processSkipped, "re-list failed: " + result.Error.Error()
+		}
+		return processSkipped, "re-list did not transition row"
 	}
 	if !push {
-		return outcome
+		return outcome, reason
 	}
 	return s.pushPSACoordinated(ctx, cached.ID, cfg)
 }
@@ -110,8 +155,10 @@ func pushPayload(p *inventory.Purchase) string {
 	b, _ := json.Marshal(buildPSAImportItem(*p))
 	return string(b)
 }
-func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg inventory.DHPushConfig) processResult {
+func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg inventory.DHPushConfig) (processResult, string) {
 	outcome := processSkipped
+	var settlement *inventory.DHMutationSettlement
+	var dhError string
 	err := s.coordinator.Run(ctx, id, func(c context.Context) (inventory.DHMutationRequest, error) {
 		p, e := s.purchaseReader.GetPurchase(c, id)
 		if e != nil {
@@ -172,7 +219,8 @@ func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg
 			if a.Replaying {
 				return nil, inventory.NewReturnConflict("push_precondition_failed", "purchase has a current sale")
 			}
-			return &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "not-dispatched:current-sale"}, nil
+			settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "not-dispatched:current-sale"}
+			return settlement, nil
 		}
 		freshConfig, e := s.configLoader.GetDHPushConfig(c)
 		if e != nil {
@@ -182,14 +230,17 @@ func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg
 			if a.Replaying {
 				return nil, inventory.NewReturnConflict("push_precondition_failed", "purchase no longer eligible for push")
 			}
-			return &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "not-dispatched:push-ineligible"}, nil
+			settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "not-dispatched:push-ineligible"}
+			return settlement, nil
 		}
 		resp, e := s.psaImporter.PSAImport(c, []dh.PSAImportItem{item})
 		if e != nil {
 			return nil, e
 		}
 		if resp != nil && !resp.Success && resp.Error != "" {
-			return &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "psa-import:batch_rejected"}, nil
+			settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "psa-import:batch_rejected"}
+			dhError = resp.Error
+			return settlement, nil
 		}
 		if resp == nil || !resp.Success || len(resp.Results) != 1 {
 			return nil, fmt.Errorf("PSA import did not return one target")
@@ -208,7 +259,9 @@ func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg
 			if r.Resolution == dh.PSAImportStatusPSAError && r.RateLimited {
 				category = "rate_limited"
 			}
-			return &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "psa-import:" + category}, nil
+			settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "psa-import:" + category}
+			dhError = r.Error
+			return settlement, nil
 		}
 		if r.DHInventoryID <= 0 || r.DHCardID <= 0 {
 			return nil, inventory.NewReturnConflict("identity_conflict", "PSA import receipt target invalid")
@@ -235,7 +288,13 @@ func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg
 	})
 	if err != nil {
 		s.logger.Warn(ctx, "DH push remains fenced", observability.String("purchaseID", id), observability.Err(err))
-		return processSkipped
+		return processSkipped, err.Error()
 	}
-	return outcome
+	if outcome == processSkipped && settlement != nil {
+		if dhError != "" {
+			return outcome, "psa_import rejected: " + settlement.Receipt + ": " + dhError
+		}
+		return outcome, "psa_import rejected: " + settlement.Receipt
+	}
+	return outcome, ""
 }

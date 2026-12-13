@@ -28,6 +28,19 @@ func IsStaleDHMutationAttempt(a *DHMutationAttempt, now time.Time) bool {
 	return a != nil && !a.StartedAt.IsZero() && !now.Before(a.StartedAt.Add(StaleDHMutationAfter))
 }
 
+// SupersedableIntakeListing reports whether open is a stale auto-list attempt
+// that the push scheduler may replace with its own psa_import. It was prepared
+// before the purchase had DH inventory, so its first remote call was the
+// cert-keyed psa_import, which DH answers idempotently (already_listed returns
+// the existing target); any PATCH it sent came only after that import. A recent
+// attempt stays fenced as possibly still in flight.
+func SupersedableIntakeListing(open *DHMutationAttempt, p *Purchase, now time.Time) bool {
+	return open != nil && p != nil && open.Kind == "list" && open.Phase == "intake_patch_sync" &&
+		open.Key == "" && open.ReturnOperationID == "" && open.DHInventoryID == 0 &&
+		open.CapturedPurchaseID == p.ID && open.CertNumber == p.CertNumber && open.Grader == p.Grader &&
+		p.DHInventoryID == 0 && p.Grader == "PSA" && p.CertNumber != "" && IsStaleDHMutationAttempt(open, now)
+}
+
 type DHMutationRequest struct {
 	AllowListingReplay         bool
 	AbandonStaleListingAttempt bool

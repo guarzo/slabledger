@@ -131,8 +131,11 @@ type DHPushScheduler struct {
 	holdSetter    DHPushHoldSetter
 	relister      DHPushRelister
 	eventRec      dhevents.Recorder
-	logger        observability.Logger
-	config        DHPushConfig
+	// lastSkip holds each purchase's last recorded skip reason; the push loop
+	// is single-goroutine, so it needs no lock.
+	lastSkip map[string]string
+	logger   observability.Logger
+	config   DHPushConfig
 }
 
 // recordEvent emits an event to the recorder if present. Failures are logged but do not abort.
