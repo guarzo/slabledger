@@ -151,6 +151,9 @@ func (s *DHPushScheduler) evaluateCoordinatedPurchase(ctx context.Context, cache
 	if !push {
 		return outcome, reason
 	}
+	if s.psaKeysExhausted {
+		return processSkipped, "rate_limit_exhausted: every PSA key hit its limit earlier this cycle"
+	}
 	return s.pushPSACoordinated(ctx, cached.ID, cfg)
 }
 func pushPayload(p *inventory.Purchase) string {
@@ -235,21 +238,46 @@ func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg
 			settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "not-dispatched:push-ineligible"}
 			return settlement, nil
 		}
-		resp, e := s.psaImporter.PSAImport(c, []dh.PSAImportItem{item})
-		if e != nil {
-			return nil, e
-		}
-		if resp != nil && !resp.Success && resp.Error != "" {
-			settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "psa-import:batch_rejected"}
-			dhError = resp.Error
+		var r dh.PSAImportResult
+		// psa_import is idempotent by cert, so a PSA rate-limit rejection is
+		// retried on the next key inside this one attempt.
+		for try := 1; ; try++ {
+			resp, e := s.psaImporter.PSAImport(c, []dh.PSAImportItem{item})
+			if e != nil {
+				return nil, e
+			}
+			if resp != nil && !resp.Success && resp.Error != "" {
+				settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "psa-import:batch_rejected"}
+				dhError = resp.Error
+				return settlement, nil
+			}
+			if resp == nil || !resp.Success || len(resp.Results) != 1 {
+				return nil, fmt.Errorf("PSA import did not return one target")
+			}
+			r = resp.Results[0]
+			if r.CertNumber != p.CertNumber {
+				return nil, inventory.NewReturnConflict("identity_conflict", "PSA import receipt cert invalid")
+			}
+			// DH sends "Daily PSA API limit reached" without the rate_limited flag.
+			if !r.RateLimited && !dh.IsPSARateLimitMessage(r.Error) {
+				break
+			}
+			if rotator, ok := s.psaImporter.(dh.PSAKeyRotator); ok && try < psaImportMaxAttempts && rotator.RotatePSAKey() {
+				s.logger.Info(c, "dh push: psa_import rate-limited, rotating PSA key",
+					observability.String("purchaseID", id),
+					observability.String("cert", p.CertNumber),
+					observability.String("psaError", r.Error))
+				continue
+			}
+			// Every key is spent: stop calling PSA for the rest of this cycle.
+			s.psaKeysExhausted = true
+			s.logger.Warn(c, "dh push: psa_import rate-limited, no PSA keys left to rotate",
+				observability.String("purchaseID", id),
+				observability.String("cert", p.CertNumber),
+				observability.String("psaError", r.Error))
+			settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "psa-import:rate_limit_exhausted"}
+			dhError = r.Error
 			return settlement, nil
-		}
-		if resp == nil || !resp.Success || len(resp.Results) != 1 {
-			return nil, fmt.Errorf("PSA import did not return one target")
-		}
-		r := resp.Results[0]
-		if r.CertNumber != p.CertNumber {
-			return nil, inventory.NewReturnConflict("identity_conflict", "PSA import receipt cert invalid")
 		}
 		switch r.Resolution {
 		case dh.PSAImportStatusMatched, dh.PSAImportStatusUnmatchedCreated, dh.PSAImportStatusOverrideCorrected, dh.PSAImportStatusAlreadyListed:
@@ -257,9 +285,6 @@ func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg
 			category := "unknown_resolution"
 			if r.Resolution == dh.PSAImportStatusPSAError || r.Resolution == dh.PSAImportStatusPartnerCardError {
 				category = r.Resolution
-			}
-			if r.Resolution == dh.PSAImportStatusPSAError && r.RateLimited {
-				category = "rate_limited"
 			}
 			settlement = &inventory.DHMutationSettlement{Outcome: "rejected", Receipt: "psa-import:" + category}
 			dhError = r.Error

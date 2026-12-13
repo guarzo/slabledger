@@ -17,3 +17,27 @@ func (m *DHPSAImportClientMock) PSAImport(c context.Context, items []dh.PSAImpor
 	}
 	return &dh.PSAImportResponse{}, nil
 }
+
+// DHPSAImportRotatorMock is a DHPSAImportClientMock that also implements
+// dh.PSAKeyRotator. It is a separate type so tests that use the plain mock
+// never take the rotation path by accident. KeysLeft is how many rotations
+// succeed before RotatePSAKey reports every key spent.
+type DHPSAImportRotatorMock struct {
+	DHPSAImportClientMock
+	KeysLeft    int
+	RotateCalls int
+	ResetCalls  int
+}
+
+func (m *DHPSAImportRotatorMock) RotatePSAKey() bool {
+	m.RotateCalls++
+	if m.KeysLeft > 0 {
+		m.KeysLeft--
+		return true
+	}
+	return false
+}
+
+func (m *DHPSAImportRotatorMock) ResetPSAKeyRotation() { m.ResetCalls++ }
+
+var _ dh.PSAKeyRotator = (*DHPSAImportRotatorMock)(nil)
