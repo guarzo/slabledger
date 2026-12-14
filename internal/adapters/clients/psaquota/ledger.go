@@ -117,9 +117,11 @@ func (l *Ledger) Spent(ctx context.Context, pos int) bool {
 	until, ok := l.spent[pos]
 	if !ok {
 		blocked, blockedUntil, err := l.store.IsProviderBlocked(ctx, keyProvider(pos))
-		if err != nil {
+		if err != nil { // not cached: the next check reads the store again
 			l.logger.Warn(ctx, "psa quota: read spent key failed", observability.Int("key", pos), observability.Err(err))
-		} else if blocked {
+			return false
+		}
+		if blocked {
 			until = blockedUntil
 		}
 		l.spent[pos] = until

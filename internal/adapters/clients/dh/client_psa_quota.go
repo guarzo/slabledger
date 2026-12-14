@@ -8,6 +8,7 @@ import (
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
 	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
+	apperrors "github.com/guarzo/slabledger/internal/domain/errors"
 )
 
 // WithPSAQuota records every call that forwards a PSA key and skips keys the
@@ -38,22 +39,25 @@ func (c *Client) PSAQuotaToday(ctx context.Context) (psaquota.Summary, error) {
 // spent when the answer says its daily limit is reached. msg is DH's per-item
 // error, if any; otherwise the call error's text is used.
 func (c *Client) notePSACall(ctx context.Context, route string, pos int, start time.Time, err error, msg string) {
-	if pos == 0 {
+	// A missing DH config fails before any request is sent.
+	if pos == 0 || apperrors.HasErrorCode(err, apperrors.ErrCodeConfigMissing) {
 		return
 	}
-	status := 200
+	status, dailyLimit := 200, false
 	if err != nil {
 		status = 0
 		var upstream *httpx.UpstreamError
 		if goerrors.As(err, &upstream) {
 			status = upstream.StatusCode
+			// err.Error() can cut a long upstream message before the phrase.
+			dailyLimit = psaquota.IsDailyLimit(upstream.Message) || psaquota.IsDailyLimit(upstream.Body)
 		}
 		if msg == "" {
 			msg = err.Error()
 		}
 	}
 	c.quota.Record(ctx, route, pos, status, msg, time.Since(start))
-	if psaquota.IsDailyLimit(msg) {
+	if dailyLimit || psaquota.IsDailyLimit(msg) {
 		c.quota.MarkSpent(ctx, pos)
 	}
 }

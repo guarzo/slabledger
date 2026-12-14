@@ -152,8 +152,9 @@ func (c *Client) doRequest(ctx context.Context, hc *httpx.Client, opName, path, 
 			break
 		}
 		pos := c.pool.position(token)
+		// Skip without marking the pool: its marker is dated when written,
+		// so marking here at UTC midnight could block the key for a new day.
 		if c.quota.Spent(ctx, pos) {
-			c.pool.markSpent(token)
 			if c.pool.advance() {
 				continue
 			}

@@ -86,3 +86,20 @@ func TestPSAQuotaRetiresSpentKeyForEveryCaller(t *testing.T) {
 	require.Error(t, err, "with every key spent PSAImport must not call DH")
 	require.Len(t, seen, 6)
 }
+
+// A DH 422 whose daily-limit phrase sits past the error text's cut-off still
+// retires the key, read from the upstream message.
+func TestPSAQuotaLongDailyLimitMessageRetiresKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = fmt.Fprintf(w, `{"error":"%s daily limit reached"}`, strings.Repeat("x", 400))
+	}))
+	defer server.Close()
+	store := &mocks.PSAQuotaStoreMock{}
+	c := dh.NewClient(server.URL, dh.WithEnterpriseKey("e"), dh.WithPSAKeys("key-one,key-two"), dh.WithRateLimitRPS(1000),
+		dh.WithPSAQuota(psaquota.NewLedger(store, mocks.NewMockLogger())))
+	_, err := c.ResolveCert(context.Background(), dh.CertResolveRequest{CertNumber: "1"})
+	require.Error(t, err)
+	require.Contains(t, store.Blocked, "psa_key_1")
+}
