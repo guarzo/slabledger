@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/guarzo/slabledger/internal/adapters/clients/dh"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/dhlisting"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
@@ -92,7 +93,7 @@ func (h *DHHandler) runCoordinatedBulkMatch(ctx context.Context, purchases []inv
 			card, _ := strconv.Atoi(mappedID)
 			if card <= 0 {
 				name, variant := dhlisting.CleanCardNameForDH(p.CardName)
-				resp, e := h.certResolver.ResolveCert(c, dh.CertResolveRequest{CertNumber: p.CertNumber, GemRateID: p.GemRateID, CardName: name, SetName: p.SetName, CardNumber: p.CardNumber, Year: p.CardYear, Variant: variant})
+				resp, e := h.certResolver.ResolveCert(psaquota.WithCaller(c, "dh_bulk_mutation"), dh.CertResolveRequest{CertNumber: p.CertNumber, GemRateID: p.GemRateID, CardName: name, SetName: p.SetName, CardNumber: p.CardNumber, Year: p.CardYear, Variant: variant})
 				if e != nil {
 					return nil, e
 				}

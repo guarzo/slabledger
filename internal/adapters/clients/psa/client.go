@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	apperrors "github.com/guarzo/slabledger/internal/domain/errors"
 	"github.com/guarzo/slabledger/internal/domain/observability"
 )
@@ -64,14 +65,24 @@ type Client struct {
 	baseURL    string
 	pool       *tokenPool
 	logger     observability.Logger
-	lastCall   atomic.Int64 // unix nano of last API call
+	lastCall   atomic.Int64     // unix nano of last API call
+	quota      *psaquota.Ledger // optional; nil-safe
+}
+
+// Option configures a Client.
+type Option func(*Client)
+
+// WithQuota records every PSA call in the shared quota ledger and skips keys
+// it reports spent, including keys DH found spent.
+func WithQuota(l *psaquota.Ledger) Option {
+	return func(c *Client) { c.quota = l }
 }
 
 // NewClient creates a PSA API client.
 // The token parameter may be a single key or comma-separated keys
 // (e.g., "key1,key2") for automatic failover when one key is rejected or
 // rate-limited.
-func NewClient(token string, logger observability.Logger) *Client {
+func NewClient(token string, logger observability.Logger, opts ...Option) *Client {
 	var tokens []string
 	for _, t := range strings.Split(token, ",") {
 		t = strings.TrimSpace(t)
@@ -83,13 +94,17 @@ func NewClient(token string, logger observability.Logger) *Client {
 	httpCfg.DefaultTimeout = 15 * time.Second
 	imagesCfg := httpx.DefaultConfig("PSA-images")
 	imagesCfg.DefaultTimeout = 15 * time.Second
-	return &Client{
+	c := &Client{
 		httpClient: httpx.NewClient(httpCfg),
 		imagesHTTP: httpx.NewClient(imagesCfg),
 		baseURL:    defaultBaseURL,
 		pool:       newTokenPool(tokens),
 		logger:     logger,
 	}
+	for _, o := range opts {
+		o(c)
+	}
+	return c
 }
 
 // exhaustedError builds the error returned when no token can be tried. The
@@ -136,6 +151,15 @@ func (c *Client) doRequest(ctx context.Context, hc *httpx.Client, opName, path, 
 		if !ok {
 			break
 		}
+		pos := c.pool.position(token)
+		// Skip without marking the pool: its marker is dated when written,
+		// so marking here at UTC midnight could block the key for a new day.
+		if c.quota.Spent(ctx, pos) {
+			if c.pool.advance() {
+				continue
+			}
+			break
+		}
 
 		// Pace requests to avoid burst-triggered rate limits
 		if last := c.lastCall.Load(); last > 0 {
@@ -158,8 +182,11 @@ func (c *Client) doRequest(ctx context.Context, hc *httpx.Client, opName, path, 
 		headers := map[string]string{"Authorization": "Bearer " + token}
 
 		// httpx returns both (*Response, error) on HTTP 4xx/5xx, allowing us
-		// to inspect the status code even when err != nil.
-		resp, err := hc.Get(ctx, url, headers, 0)
+		// to inspect the status code even when err != nil. Retries are off:
+		// each one spends quota, and PSA's per-cert 500s never recover.
+		start := time.Now()
+		resp, err := hc.Get(httpx.WithNoRetry(ctx), url, headers, 0)
+		c.recordCall(ctx, opName, pos, resp, err, start)
 		if err == nil {
 			// Any success clears the token's consecutive-401 count, so a token
 			// is only retired for a genuine unbroken run of rejections.
@@ -179,6 +206,7 @@ func (c *Client) doRequest(ctx context.Context, hc *httpx.Client, opName, path, 
 			// good — retire it until UTC rollover, don't discard it.
 			lastRateLimitErr = err
 			c.pool.markSpent(token)
+			c.quota.MarkSpent(ctx, pos)
 			if c.pool.advance() {
 				c.logger.Info(ctx, "PSA "+opName+": key quota exhausted, retrying with next key",
 					observability.String("cert", certNumber))
@@ -249,6 +277,18 @@ func (c *Client) doRequest(ctx context.Context, hc *httpx.Client, opName, path, 
 		return nil, lastAuthErr
 	}
 	return nil, c.exhaustedError()
+}
+
+// recordCall counts one PSA HTTP request in the quota ledger.
+func (c *Client) recordCall(ctx context.Context, opName string, pos int, resp *httpx.Response, err error, start time.Time) {
+	status, msg := 0, ""
+	if resp != nil {
+		status = resp.StatusCode
+	}
+	if err != nil {
+		msg = err.Error()
+	}
+	c.quota.Record(ctx, "psa:"+strings.ReplaceAll(opName, " ", "_"), pos, status, msg, time.Since(start))
 }
 
 // GetCert looks up a PSA certificate by number.

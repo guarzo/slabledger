@@ -1,12 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/dh"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/dhevents"
 	"github.com/guarzo/slabledger/internal/domain/intelligence"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
@@ -179,9 +181,12 @@ type dhStatusResponse struct {
 	BulkMatchLastMatched  int64           `json:"bulk_match_last_matched"`
 	BulkMatchLastFailed   int64           `json:"bulk_match_last_failed"`
 	APIHealth             *dh.HealthStats `json:"api_health,omitempty"`
-	DHInventoryCount      int             `json:"dh_inventory_count,omitempty"`
-	DHListingsCount       int             `json:"dh_listings_count,omitempty"`
-	DHOrdersCount         int             `json:"dh_orders_count,omitempty"`
+	// PSAQuota counts today's (UTC) calls that spent PSA quota, by caller,
+	// route and key position, and lists the keys spent until UTC rollover.
+	PSAQuota         *psaquota.Summary `json:"psa_quota,omitempty"`
+	DHInventoryCount int               `json:"dh_inventory_count,omitempty"`
+	DHListingsCount  int               `json:"dh_listings_count,omitempty"`
+	DHOrdersCount    int               `json:"dh_orders_count,omitempty"`
 	// Orders-ingest health fields (populated from dh_state_events + sync state).
 	LastOrdersPollAt          string `json:"last_orders_poll_at,omitempty"`
 	OrdersMatchedCount24h     int    `json:"orders_matched_count_24h,omitempty"`
@@ -196,6 +201,11 @@ type dhStatusResponse struct {
 	// no push-pipeline state. Non-zero means Cert Intake is creating rows that
 	// the DH sync cannot see. Should normally be 0 after the enrollment fix.
 	UnenrolledReceivedCount int `json:"unenrolled_received_count"`
+}
+
+// DHPSAQuotaReporter reports today's PSA quota use (dh.Client).
+type DHPSAQuotaReporter interface {
+	PSAQuotaToday(ctx context.Context) (psaquota.Summary, error)
 }
 
 // HandleGetStatus returns aggregate stats for the DH integration.
@@ -214,6 +224,14 @@ func (h *DHHandler) HandleGetStatus(w http.ResponseWriter, r *http.Request) {
 		BulkMatchError:       bulkMatchErr,
 		BulkMatchLastMatched: h.bulkMatchMatched.Load(),
 		BulkMatchLastFailed:  h.bulkMatchFailed.Load(),
+	}
+
+	if h.psaQuota != nil {
+		if q, err := h.psaQuota.PSAQuotaToday(ctx); err != nil {
+			h.logger.Warn(ctx, "dh status: psa quota", observability.Err(err))
+		} else {
+			resp.PSAQuota = &q
+		}
 	}
 
 	if h.intelCounter != nil {

@@ -177,6 +177,7 @@ type DHHandler struct {
 	logger              observability.Logger
 	baseCtx             context.Context
 	healthReporter      DHHealthReporter    // optional: API health metrics
+	psaQuota            DHPSAQuotaReporter  // optional: today's PSA-spending calls
 	countsFetcher       DHCountsFetcher     // optional: DH inventory/order counts
 	dhApproveService    inventory.DHService // optional: approve held pushes + push config
 	matchConfirmer      DHMatchConfirmer    // optional: confirms matches with DH for learning
@@ -231,6 +232,7 @@ type DHHandlerDeps struct {
 	Logger              observability.Logger
 	BaseCtx             context.Context
 	HealthReporter      DHHealthReporter     // optional: API health metrics
+	PSAQuota            DHPSAQuotaReporter   // optional: today's PSA-spending calls
 	CountsFetcher       DHCountsFetcher      // optional: DH inventory/order counts
 	DHApproveService    inventory.DHService  // optional: approve held pushes + push config
 	MatchConfirmer      DHMatchConfirmer     // optional: confirms matches with DH for learning
@@ -275,6 +277,7 @@ func NewDHHandler(deps DHHandlerDeps) *DHHandler {
 		logger:              deps.Logger,
 		baseCtx:             deps.BaseCtx,
 		healthReporter:      deps.HealthReporter,
+		psaQuota:            deps.PSAQuota,
 		countsFetcher:       deps.CountsFetcher,
 		dhApproveService:    deps.DHApproveService,
 		matchConfirmer:      deps.MatchConfirmer,

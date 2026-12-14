@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
 )
@@ -254,7 +255,7 @@ func (h *CampaignsHandler) HandleCertLookup(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	info, snapshot, err := h.service.LookupCert(r.Context(), certNumber)
+	info, snapshot, err := h.service.LookupCert(psaquota.WithCaller(r.Context(), "cert_scan"), certNumber)
 	if err != nil {
 		if inventory.IsCertNotFound(err) {
 			writeError(w, http.StatusNotFound, "cert not found")

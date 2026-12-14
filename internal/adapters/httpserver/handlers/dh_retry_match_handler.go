@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/dh"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/dhlisting"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
@@ -80,7 +81,7 @@ func (h *DHHandler) HandleRetryMatch(w http.ResponseWriter, r *http.Request) {
 		item.ListingPriceCents = &listingPrice
 	}
 
-	importResp, importErr := h.psaImporter.PSAImport(ctx, []dh.PSAImportItem{item})
+	importResp, importErr := h.psaImporter.PSAImport(psaquota.WithCaller(ctx, "dh_retry_match"), []dh.PSAImportItem{item})
 	if importErr != nil {
 		h.logger.Error(ctx, "retry match: PSA import", observability.Err(importErr))
 		status, msg := dhErrorStatus(importErr)

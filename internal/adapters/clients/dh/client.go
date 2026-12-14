@@ -12,6 +12,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	apperrors "github.com/guarzo/slabledger/internal/domain/errors"
 	"github.com/guarzo/slabledger/internal/domain/observability"
 )
@@ -56,9 +57,10 @@ func WithPSAKeys(keys string) ClientOption {
 // Client provides access to the DH market intelligence API.
 type Client struct {
 	enterpriseKey string
-	psaKeys       []string   // PSA API keys for cert resolution rotation
-	psaKeyIndex   int        // current key index; guarded by psaMu
-	psaMu         sync.Mutex // protects psaKeyIndex
+	psaKeys       []string         // PSA API keys for cert resolution rotation
+	psaKeyIndex   int              // current key index; guarded by psaMu
+	psaMu         sync.Mutex       // protects psaKeyIndex
+	quota         *psaquota.Ledger // optional; nil-safe
 	baseURL       string
 	httpClient    *httpx.Client
 	limiter       *rate.Limiter
@@ -301,26 +303,32 @@ func (c *Client) deleteEnterprise(ctx context.Context, fullURL string, body any,
 	return c.doEnterprise(ctx, "DELETE", fullURL, body, dest)
 }
 
-// currentPSAKey returns the current PSA API key, or "" if none configured or all exhausted.
-func (c *Client) currentPSAKey() string {
+// currentPSAKey returns the current PSA API key and its 1-based position,
+// skipping keys spent for the UTC day, or ("", 0) when none is usable.
+func (c *Client) currentPSAKey(ctx context.Context) (string, int) {
 	c.psaMu.Lock()
 	defer c.psaMu.Unlock()
-	if len(c.psaKeys) == 0 || c.psaKeyIndex >= len(c.psaKeys) {
-		return ""
+	for c.psaKeyIndex < len(c.psaKeys) {
+		if !c.quota.Spent(ctx, c.psaKeyIndex+1) {
+			return c.psaKeys[c.psaKeyIndex], c.psaKeyIndex + 1
+		}
+		c.psaKeyIndex++
 	}
-	return c.psaKeys[c.psaKeyIndex]
+	return "", 0
 }
 
-// RotatePSAKey advances to the next PSA API key. Returns true if there are
-// more keys to try, false if we've cycled through all of them.
+// RotatePSAKey advances to the next PSA API key. Returns true if a usable key
+// remains, false once every key was tried or is spent for the day.
 func (c *Client) RotatePSAKey() bool {
 	c.psaMu.Lock()
-	defer c.psaMu.Unlock()
 	if len(c.psaKeys) <= 1 {
+		c.psaMu.Unlock()
 		return false
 	}
 	c.psaKeyIndex++
-	return c.psaKeyIndex < len(c.psaKeys)
+	c.psaMu.Unlock()
+	key, _ := c.currentPSAKey(context.Background())
+	return key != ""
 }
 
 // ResetPSAKeyRotation resets the key index to the first key.

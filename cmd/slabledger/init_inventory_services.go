@@ -11,6 +11,7 @@ import (
 	"github.com/guarzo/slabledger/internal/adapters/clients/dhprice"
 	"github.com/guarzo/slabledger/internal/adapters/clients/psa"
 	"github.com/guarzo/slabledger/internal/adapters/clients/psaportal"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/adapters/scheduler"
 	"github.com/guarzo/slabledger/internal/adapters/storage/postgres"
 	"github.com/guarzo/slabledger/internal/domain/arbitrage"
@@ -73,6 +74,7 @@ func initializeCampaignsService(
 	priceProvImpl pricing.PriceProvider,
 	intelRepo *postgres.MarketIntelligenceRepository,
 	dhClient *dh.Client,
+	psaQuota *psaquota.Ledger,
 	eventRecorder dhevents.Recorder,
 	cardIDMappingRepo *postgres.CardIDMappingRepository,
 ) campaignsInitResult {
@@ -103,8 +105,8 @@ func initializeCampaignsService(
 	// passed to csvimport.Deps rather than a typed-nil that defeats its nil checks.
 	var certEnrichQueue inventory.CertEnrichEnqueuer
 	if cfg.Adapters.PSAToken != "" {
-		psaClient := psa.NewClient(cfg.Adapters.PSAToken, logger)
-		certAdapter := psa.NewCertAdapter(psaClient)
+		psaClient := psa.NewClient(cfg.Adapters.PSAToken, logger, psa.WithQuota(psaQuota))
+		certAdapter := psa.NewCertAdapter(psaClient, postgres.NewPSACertCacheStore(db.DB))
 		certLookup = certAdapter
 		campaignOpts = append(campaignOpts, inventory.WithCertLookup(certAdapter))
 		// CertEnrichJob must be created before NewService so it can be injected via

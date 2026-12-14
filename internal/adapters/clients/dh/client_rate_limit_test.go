@@ -57,9 +57,14 @@ func TestPSARotation_LongClassifiedRateLimit(t *testing.T) {
 				require.NotContains(t, err.Error(), "daily limit reached")
 				require.True(t, IsPSARateLimitError(err))
 				require.NoError(t, operation.run(c))
-				require.Equal(t, "second", c.currentPSAKey())
+				require.Equal(t, "second", firstKey(c))
 				require.EqualValues(t, 3, calls.Load(), "probe, rejected first key, successful second key")
 			})
 		}
 	}
+}
+
+func firstKey(c *Client) string {
+	key, _ := c.currentPSAKey(context.Background())
+	return key
 }

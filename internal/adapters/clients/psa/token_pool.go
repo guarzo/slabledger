@@ -108,6 +108,17 @@ func (p *tokenPool) advance() bool {
 	return ok
 }
 
+// position returns token's 1-based position in the configured key list, the
+// same position the DH client uses for the same key.
+func (p *tokenPool) position(token string) int {
+	for i, t := range p.tokens {
+		if t == token {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // markDead records that a token is permanently rejected by PSA (403).
 func (p *tokenPool) markDead(token string) {
 	p.mu.Lock()

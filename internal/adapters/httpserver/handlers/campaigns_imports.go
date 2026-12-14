@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/csvimport"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
@@ -270,7 +271,7 @@ func (h *CampaignsHandler) HandleResolveCert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	info, err := h.service.ResolveCert(r.Context(), req.CertNumber)
+	info, err := h.service.ResolveCert(psaquota.WithCaller(r.Context(), "cert_scan"), req.CertNumber)
 	if err != nil {
 		if inventory.IsCertNotFound(err) {
 			writeError(w, http.StatusNotFound, "Cert not found")

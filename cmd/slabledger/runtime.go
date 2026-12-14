@@ -20,6 +20,7 @@ import (
 	dhlistingadapter "github.com/guarzo/slabledger/internal/adapters/clients/dhlisting"
 	"github.com/guarzo/slabledger/internal/adapters/clients/google"
 	"github.com/guarzo/slabledger/internal/adapters/clients/psaportal"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/adapters/scheduler"
 	"github.com/guarzo/slabledger/internal/adapters/storage/postgres"
 	"github.com/guarzo/slabledger/internal/domain/auth"
@@ -46,6 +47,7 @@ type wiring struct {
 	authService          auth.Service
 	cardIDMappingRepo    *postgres.CardIDMappingRepository
 	dhClient             *dh.Client
+	psaQuota             *psaquota.Ledger
 	intelRepo            *postgres.MarketIntelligenceRepository
 	suggestionsRepo      *postgres.DHSuggestionsRepository
 	demandRepo           *postgres.DHDemandRepository
@@ -126,6 +128,7 @@ func (w *wiring) setupInfrastructure(ctx context.Context, cfg *config.Config, lo
 func (w *wiring) buildRepositoriesAndAuth(ctx context.Context, cfg *config.Config, logger observability.Logger) error {
 	// Create DB tracker (API tracking, access tracking, health checks)
 	w.priceRepo = postgres.NewDBTracker(w.db)
+	w.psaQuota = psaquota.NewLedger(w.priceRepo, logger)
 	w.refreshCandidateRepo = postgres.NewRefreshCandidateRepository(w.db.DB)
 	w.dhTombstoneStore = postgres.NewDHCardTombstoneStore(w.db.DB)
 
@@ -162,6 +165,7 @@ func (w *wiring) buildRepositoriesAndAuth(ctx context.Context, cfg *config.Confi
 			dh.WithRateLimitRPS(cfg.DH.RateLimitRPS),
 			dh.WithEnterpriseKey(cfg.Adapters.DHEnterpriseKey),
 			dh.WithPSAKeys(cfg.Adapters.PSAToken),
+			dh.WithPSAQuota(w.psaQuota),
 		)
 		psaKeyCount := len(strings.Split(cfg.Adapters.PSAToken, ","))
 		if cfg.Adapters.PSAToken == "" {
@@ -211,7 +215,7 @@ func (w *wiring) buildCampaignsAndIntegrations(ctx context.Context, cfg *config.
 	}
 
 	w.campaignsInit = initializeCampaignsService(
-		ctx, cfg, logger, w.db, w.priceProvImpl, w.intelRepo, w.dhClient, w.eventStore, w.cardIDMappingRepo,
+		ctx, cfg, logger, w.db, w.priceProvImpl, w.intelRepo, w.dhClient, w.psaQuota, w.eventStore, w.cardIDMappingRepo,
 	)
 
 	// Sync state repository (for delta poll timestamps)
