@@ -106,7 +106,7 @@ func initializeCampaignsService(
 	var certEnrichQueue inventory.CertEnrichEnqueuer
 	if cfg.Adapters.PSAToken != "" {
 		psaClient := psa.NewClient(cfg.Adapters.PSAToken, logger, psa.WithQuota(psaQuota))
-		certAdapter := psa.NewCertAdapter(psaClient)
+		certAdapter := psa.NewCertAdapter(psaClient, postgres.NewPSACertCacheStore(db.DB))
 		certLookup = certAdapter
 		campaignOpts = append(campaignOpts, inventory.WithCertLookup(certAdapter))
 		// CertEnrichJob must be created before NewService so it can be injected via

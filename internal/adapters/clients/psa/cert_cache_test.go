@@ -137,7 +137,7 @@ func TestCertAdapter_RepeatLookupsHitCacheNotPSA(t *testing.T) {
 	}))
 	defer server.Close()
 
-	adapter := NewCertAdapter(newTestClient(t, server.URL))
+	adapter := NewCertAdapter(newTestClient(t, server.URL), nil)
 	ctx := context.Background()
 
 	for i := range 3 {
@@ -172,7 +172,7 @@ func TestCertAdapter_FailureNotCached(t *testing.T) {
 	}))
 	defer server.Close()
 
-	adapter := NewCertAdapter(newTestClient(t, server.URL))
+	adapter := NewCertAdapter(newTestClient(t, server.URL), nil)
 	ctx := context.Background()
 
 	if _, err := adapter.LookupCert(ctx, "91234567"); err == nil {
@@ -194,7 +194,7 @@ func TestCertAdapter_DistinctCertsNotConflated(t *testing.T) {
 	}))
 	defer server.Close()
 
-	adapter := NewCertAdapter(newTestClient(t, server.URL))
+	adapter := NewCertAdapter(newTestClient(t, server.URL), nil)
 	ctx := context.Background()
 
 	first, err := adapter.LookupCert(ctx, "11111111")

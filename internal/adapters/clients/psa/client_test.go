@@ -799,7 +799,7 @@ func TestCertAdapter_LookupCert(t *testing.T) {
 	defer server.Close()
 
 	c := newTestClient(t, server.URL)
-	adapter := NewCertAdapter(c)
+	adapter := NewCertAdapter(c, nil)
 
 	certInfo, err := adapter.LookupCert(context.Background(), "12345678")
 	if err != nil {
@@ -864,7 +864,7 @@ func TestCertAdapter_LookupImages(t *testing.T) {
 			server := httptest.NewServer(tc.handler)
 			defer server.Close()
 
-			adapter := NewCertAdapter(newTestClient(t, server.URL))
+			adapter := NewCertAdapter(newTestClient(t, server.URL), nil)
 			front, back, err := adapter.LookupImages(context.Background(), "12345678")
 			if err != nil {
 				t.Fatalf("LookupImages error: %v", err)
@@ -895,7 +895,7 @@ func TestCertAdapter_LookupCert_FallbackGradeDescription(t *testing.T) {
 	defer server.Close()
 
 	c := newTestClient(t, server.URL)
-	adapter := NewCertAdapter(c)
+	adapter := NewCertAdapter(c, nil)
 
 	certInfo, err := adapter.LookupCert(context.Background(), "99999")
 	if err != nil {
