@@ -98,6 +98,11 @@ forever. Per-window call counts come from the `api_usage_summary` view over
 `api_calls` — which computes its own `calls_last_hour`, a different object that
 happens to share the name, and is what `DBTracker.GetAPIUsage` actually reads.
 
+The PSA quota ledger (`internal/adapters/clients/psaquota`) writes rows with
+`provider = 'psa_key_<N>'` and `blocked_until` set to the next UTC midnight when
+PSA or DH reports key N's daily quota spent. N is the key's position in
+`PSA_ACCESS_TOKEN`; the key itself is never stored.
+
 **Indexes:** none (PK lookup only)
 
 **Foreign Keys:** none
@@ -116,6 +121,10 @@ Log of every outbound pricing API call for observability and rate analysis.
 | `error` | TEXT | | Error string if failed |
 | `latency_ms` | INTEGER | | Round-trip time |
 | `timestamp` | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP | |
+
+Rows with `provider = 'psa'` are calls that spent PSA quota, written by the
+PSA quota ledger. Their `endpoint` is `<caller> <route> key<N>`; daily totals
+appear as `psa_quota` in `GET /api/dh/status`.
 
 **Indexes:**
 - `idx_api_calls_provider` on `(provider, timestamp DESC)`
@@ -1077,6 +1086,28 @@ Singleton row holding the most recent raw PSA portal fetch, so the app can serve
 **Foreign Keys:** none
 
 **Added:** migration 000017
+
+---
+
+### `psa_cert_cache`
+Successful PSA public-API answers, so each cert is looked up from PSA at most
+once (`psa.CertAdapter` reads it before calling PSA). Errors, quota replies and
+empty image answers are never stored. Population figures are frozen at the
+first lookup.
+
+| Column | Type | Constraints | Notes |
+|--------|------|-------------|-------|
+| `cert_number` | TEXT | PK | |
+| `cert_info` | JSONB | | `inventory.CertInfo` from the cert lookup |
+| `front_image_url` | TEXT | | From the image lookup |
+| `back_image_url` | TEXT | | From the image lookup |
+| `updated_at` | TIMESTAMPTZ | NOT NULL DEFAULT now() | |
+
+**Indexes:** none (PK lookup only)
+
+**Foreign Keys:** none
+
+**Added:** migration 000055
 
 ---
 
