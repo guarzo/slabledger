@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/dh"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/dhlisting"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
@@ -58,7 +59,7 @@ func (a *PSAImporterAdapter) PSAImport(ctx context.Context, items []dhlisting.DH
 		}
 	}
 
-	resp, err := a.client.PSAImport(ctx, dhItems)
+	resp, err := a.client.PSAImport(psaquota.WithCaller(ctx, "dh_listing"), dhItems)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +179,7 @@ func (a *InventoryAdapter) ResetPSAKeyRotation() {
 // after auth/rate-limit errors; exhaustion wraps dh.ErrPSAKeysExhausted.
 // Coordinated mode preserves the first error and never redispatches.
 func (a *InventoryAdapter) UpdateInventoryStatus(ctx context.Context, inventoryID int, update inventory.DHInventoryStatusUpdate) (int, error) {
+	ctx = psaquota.WithCaller(ctx, "dh_listing")
 	dhUpdate := dh.InventoryUpdate{Status: update.Status}
 	if update.ListingPriceCents > 0 {
 		dhUpdate.ListingPriceCents = dh.IntPtr(update.ListingPriceCents)

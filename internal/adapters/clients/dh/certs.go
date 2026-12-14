@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"time"
 
+	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
 	apperrors "github.com/guarzo/slabledger/internal/domain/errors"
 )
 
@@ -22,12 +24,18 @@ func (c *Client) ResolveCert(ctx context.Context, req CertResolveRequest) (*Cert
 	body := CertResolveBody{Cert: req}
 
 	var psaHeaders map[string]string
-	if key := c.currentPSAKey(); key != "" {
+	key, pos := c.currentPSAKey(ctx)
+	if key != "" {
 		psaHeaders = map[string]string{"X-PSA-API-Key": key}
+		// Each retry could spend PSA quota, so a forwarded key gets one attempt.
+		ctx = httpx.WithNoRetry(ctx)
 	}
 
 	var resp CertResolution
-	if err := c.doEnterprise(ctx, "POST", fullURL, body, &resp, psaHeaders); err != nil {
+	start := time.Now()
+	err := c.doEnterprise(ctx, "POST", fullURL, body, &resp, psaHeaders)
+	c.notePSACall(ctx, "dh:cert_resolve", pos, start, err, "")
+	if err != nil {
 		return nil, err
 	}
 	if !validCertStatuses[resp.Status] {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
 )
@@ -75,14 +76,19 @@ func (c *Client) UpdateInventory(ctx context.Context, inventoryID int, update In
 	fullURL := fmt.Sprintf("%s/api/v1/enterprise/inventory/%d", c.baseURL, inventoryID)
 
 	var extraHeaders map[string]string
+	pos := 0
 	if update.Status == InventoryStatusListed {
-		if key := c.currentPSAKey(); key != "" {
+		var key string
+		if key, pos = c.currentPSAKey(ctx); key != "" {
 			extraHeaders = map[string]string{"X-PSA-API-Key": key}
 		}
 	}
 
 	var resp InventoryResult
-	if err := c.patchEnterprise(httpx.WithNoRetry(ctx), fullURL, update, &resp, extraHeaders); err != nil {
+	start := time.Now()
+	err := c.patchEnterprise(httpx.WithNoRetry(ctx), fullURL, update, &resp, extraHeaders)
+	c.notePSACall(ctx, "dh:inventory_listed", pos, start, err, "")
+	if err != nil {
 		return nil, err
 	}
 	return &resp, nil

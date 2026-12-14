@@ -27,6 +27,7 @@ type DHPSAImportRotatorMock struct {
 	DHPSAImportClientMock
 	RotatePSAKeyFn        func() bool
 	ResetPSAKeyRotationFn func()
+	PSAKeysAvailableFn    func(ctx context.Context) bool // default: true
 	KeysLeft              int
 	RotateCalls           int
 	ResetCalls            int
@@ -49,6 +50,14 @@ func (m *DHPSAImportRotatorMock) ResetPSAKeyRotation() {
 	if m.ResetPSAKeyRotationFn != nil {
 		m.ResetPSAKeyRotationFn()
 	}
+}
+
+// PSAKeysAvailable reports whether any PSA key is unspent for the UTC day.
+func (m *DHPSAImportRotatorMock) PSAKeysAvailable(ctx context.Context) bool {
+	if m.PSAKeysAvailableFn != nil {
+		return m.PSAKeysAvailableFn(ctx)
+	}
+	return true
 }
 
 var _ dh.PSAKeyRotator = (*DHPSAImportRotatorMock)(nil)

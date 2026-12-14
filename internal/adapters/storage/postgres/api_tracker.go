@@ -156,3 +156,26 @@ func (r *DBTracker) IsProviderBlocked(ctx context.Context, provider string) (boo
 
 	return true, blockedUntil.Time, nil
 }
+
+// CountAPICallsByEndpoint returns call counts per endpoint for provider since
+// the given time. The PSA quota ledger uses it for today's per-caller totals.
+func (r *DBTracker) CountAPICallsByEndpoint(ctx context.Context, provider string, since time.Time) (map[string]int, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT COALESCE(endpoint, ''), COUNT(*) FROM api_calls
+		WHERE provider = $1 AND timestamp >= $2
+		GROUP BY endpoint`, provider, since.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("count API calls: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	counts := map[string]int{}
+	for rows.Next() {
+		var endpoint string
+		var n int
+		if err := rows.Scan(&endpoint, &n); err != nil {
+			return nil, fmt.Errorf("scan API call count: %w", err)
+		}
+		counts[endpoint] = n
+	}
+	return counts, rows.Err()
+}

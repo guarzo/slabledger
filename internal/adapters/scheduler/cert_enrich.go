@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
 )
@@ -104,7 +105,7 @@ func (j *CertEnrichJob) Start(ctx context.Context) {
 	go func() {
 		defer wg.Done()
 		j.logger.Info(ctx, "cert-enrich scheduler started")
-		j.worker(ctx)
+		j.worker(psaquota.WithCaller(ctx, "cert_enrich"))
 		j.logger.Info(ctx, "cert-enrich scheduler stopped")
 	}()
 }

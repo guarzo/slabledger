@@ -3,6 +3,7 @@ package dh
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/httpx"
 	apperrors "github.com/guarzo/slabledger/internal/domain/errors"
@@ -25,7 +26,7 @@ func (c *Client) PSAImport(ctx context.Context, items []PSAImportItem) (*PSAImpo
 		return nil, fmt.Errorf("PSAImport: %d items exceeds maximum of %d", len(items), PSAImportMaxItems)
 	}
 
-	psaKey := c.currentPSAKey()
+	psaKey, pos := c.currentPSAKey(ctx)
 	if psaKey == "" {
 		return nil, apperrors.ConfigMissing("PSA API key", "PSA_API_TOKENS")
 	}
@@ -37,7 +38,16 @@ func (c *Client) PSAImport(ctx context.Context, items []PSAImportItem) (*PSAImpo
 	}
 
 	var resp PSAImportResponse
-	if err := c.postEnterprise(httpx.WithNoRetry(ctx), fullURL, body, &resp); err != nil {
+	start := time.Now()
+	err := c.postEnterprise(httpx.WithNoRetry(ctx), fullURL, body, &resp)
+	for i := range items {
+		msg := ""
+		if err == nil && i < len(resp.Results) {
+			msg = resp.Results[i].Error
+		}
+		c.notePSACall(ctx, "dh:psa_import", pos, start, err, msg)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &resp, nil

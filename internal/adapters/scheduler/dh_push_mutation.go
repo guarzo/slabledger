@@ -9,6 +9,7 @@ import (
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
 	"github.com/guarzo/slabledger/internal/domain/pricing"
+	"strings"
 	"time"
 )
 
@@ -152,9 +153,41 @@ func (s *DHPushScheduler) evaluateCoordinatedPurchase(ctx context.Context, cache
 		return outcome, reason
 	}
 	if s.psaKeysExhausted {
-		return processSkipped, "rate_limit_exhausted: every PSA key hit its limit earlier this cycle"
+		return processSkipped, psaKeysSpentReason
 	}
-	return s.pushPSACoordinated(ctx, cached.ID, cfg)
+	result, reason := s.pushPSACoordinated(ctx, cached.ID, cfg)
+	if strings.HasPrefix(reason, partnerCardRejectedReason) {
+		reason += s.countPartnerCardError(ctx, cached)
+	}
+	return result, reason
+}
+
+const partnerCardRejectedReason = "psa_import rejected: psa-import:" + dh.PSAImportStatusPartnerCardError
+
+// countPartnerCardError applies the legacy path's partner_card_error threshold
+// to the coordinated path. DH looks the cert up on PSA before it rejects the
+// card, so every retry spends PSA quota and repeats the same answer until the
+// card data or DH's catalog changes. After the threshold the cert is dismissed;
+// the operator restores it from Skipped on DH Listing, which resets the count.
+func (s *DHPushScheduler) countPartnerCardError(ctx context.Context, p inventory.Purchase) string {
+	if s.attemptInc == nil {
+		return ""
+	}
+	attempts, err := s.attemptInc.IncrementDHPushAttempts(ctx, p.ID)
+	if err != nil {
+		s.logger.Warn(ctx, "dh push: failed to increment dh_push_attempts", observability.String("purchaseID", p.ID), observability.Err(err))
+		return ""
+	}
+	if attempts < partnerCardErrorDismissThreshold {
+		return fmt.Sprintf(" (attempt %d of %d before dismissal)", attempts, partnerCardErrorDismissThreshold)
+	}
+	if err := s.statusUpdater.UpdatePurchaseDHPushStatus(ctx, p.ID, inventory.DHPushStatusDismissed); err != nil {
+		s.logger.Warn(ctx, "dh push: failed to dismiss after partner_card_error threshold", observability.String("purchaseID", p.ID), observability.Err(err))
+		return ""
+	}
+	s.logger.Info(ctx, "dh push: auto-dismissed after partner_card_error threshold",
+		observability.String("purchaseID", p.ID), observability.String("cert", p.CertNumber), observability.Int("attempts", attempts))
+	return fmt.Sprintf(" (auto-dismissed after %d attempts)", attempts)
 }
 func pushPayload(p *inventory.Purchase) string {
 	b, _ := json.Marshal(buildPSAImportItem(*p))

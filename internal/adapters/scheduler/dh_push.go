@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/dh"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/dhevents"
 	"github.com/guarzo/slabledger/internal/domain/dhlisting"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
@@ -210,7 +211,13 @@ func (s *DHPushScheduler) push(ctx context.Context) {
 	if rotator, ok := s.psaImporter.(dh.PSAKeyRotator); ok {
 		rotator.ResetPSAKeyRotation()
 	}
+	// Keys PSA or DH reported spent stay spent until UTC rollover, across
+	// cycles and restarts; with none left, no card gets a psa_import.
 	s.psaKeysExhausted = false
+	if keys, ok := s.psaImporter.(psaKeyAvailability); ok {
+		s.psaKeysExhausted = !keys.PSAKeysAvailable(ctx)
+	}
+	ctx = psaquota.WithCaller(ctx, "dh_push")
 
 	pending, err := s.pendingLister.GetPurchasesByDHPushStatus(ctx, inventory.DHPushStatusPending, dhPushBatchLimit)
 	if err != nil {
@@ -347,7 +354,18 @@ func (s *DHPushScheduler) processPurchase(ctx context.Context, p inventory.Purch
 		return s.setHeld(ctx, p, holdReason)
 	}
 
+	if s.psaKeysExhausted {
+		s.recordSkipEvent(ctx, p, psaKeysSpentReason)
+		return processSkipped
+	}
 	return s.pushViaPSAImport(ctx, p)
+}
+
+const psaKeysSpentReason = "rate_limit_exhausted: every PSA key hit its limit; none is used again until UTC rollover"
+
+// psaKeyAvailability is implemented by dh.Client when PSA keys are configured.
+type psaKeyAvailability interface {
+	PSAKeysAvailable(ctx context.Context) bool
 }
 
 // setHeld atomically flips a purchase to held status with a reason, records

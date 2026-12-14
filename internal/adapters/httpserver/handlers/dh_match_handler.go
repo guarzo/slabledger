@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/guarzo/slabledger/internal/adapters/clients/dh"
+	"github.com/guarzo/slabledger/internal/adapters/clients/psaquota"
 	"github.com/guarzo/slabledger/internal/domain/dhlisting"
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 	"github.com/guarzo/slabledger/internal/domain/observability"
@@ -149,7 +150,7 @@ func (h *DHHandler) runBulkMatch(ctx context.Context, purchases []inventory.Purc
 			observability.String("year", p.CardYear),
 			observability.String("variant", variant),
 			observability.String("gemrate_id", p.GemRateID))
-		resp, err := dh.ResolveCertWithRotation(ctx, req, h.certResolver.ResolveCert, rotateFn, h.logger, "bulk match")
+		resp, err := dh.ResolveCertWithRotation(psaquota.WithCaller(ctx, "dh_bulk_match"), req, h.certResolver.ResolveCert, rotateFn, h.logger, "bulk match")
 		if err != nil {
 			if dh.IsPSARateLimitError(err) {
 				// All PSA keys exhausted — abort the entire batch.
