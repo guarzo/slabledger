@@ -3016,9 +3016,28 @@ Returns aggregate stats for the DH integration including match counts, API healt
   "orders_orphan_count_24h": 1,
   "orders_already_sold_count_24h": 0,
   "pending_received_count": 2,
-  "unenrolled_received_count": 0
+  "unenrolled_received_count": 0,
+  "psa_quota": {
+    "day": "2025-01-15",
+    "total": 14,
+    "by_caller": {
+      "dh_push dh:psa_import key1": 11,
+      "cert_enrich psa:cert_lookup key1": 2,
+      "cert_enrich psa:image_fetch key1": 1
+    },
+    "spent_keys": [1]
+  }
 }
 ```
+
+`psa_quota` counts today's (UTC) calls that spend PSA API quota (100 per key
+per day), whether the app calls PSA directly (`psa:` routes) or DH calls PSA
+with a key we forward (`dh:` routes). Each `by_caller` key is
+`<caller> <route> key<N>`, where N is the key's position in `PSA_ACCESS_TOKEN`,
+never the key itself. `spent_keys` lists the positions PSA or DH reported spent;
+no caller sends those keys again until UTC midnight. Counts are rows in
+`api_calls` with `provider = 'psa'`, so they survive restarts. The field is
+absent when the DH client is not configured.
 
 This is the only endpoint in the API that uses `snake_case` keys throughout
 (`dh_status_handler.go:168-199`) — it mirrors DH's own naming rather than the
