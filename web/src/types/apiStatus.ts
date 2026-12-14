@@ -83,6 +83,15 @@ export interface DHStatusResponse {
   orders_matched_count_24h?: number;
   orders_orphan_count_24h?: number;
   orders_already_sold_count_24h?: number;
+  psa_quota?: PSAQuotaSummary;
+}
+
+/** Today's (UTC) PSA-spending calls, keyed "<caller> <route> key<N>". */
+export interface PSAQuotaSummary {
+  day: string;
+  total: number;
+  by_caller: Record<string, number>;
+  spent_keys: number[];
 }
 
 export interface DHBulkMatchResponse {

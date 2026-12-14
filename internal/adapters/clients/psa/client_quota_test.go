@@ -18,8 +18,8 @@ import (
 func TestDoRequest_QuotaLedger(t *testing.T) {
 	tests := []struct {
 		name         string
-		dhSpentKey   int    // key position DH already reported spent; 0 = none
-		status       int    // PSA's answer to every request
+		dhSpentKey   int // key position DH already reported spent; 0 = none
+		status       int // PSA's answer to every request
 		wantTokens   []string
 		wantSpent    []int
 		wantEndpoint string
