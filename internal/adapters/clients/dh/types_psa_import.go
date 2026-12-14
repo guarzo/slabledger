@@ -56,6 +56,18 @@ type PSAImportOverrides struct {
 	Rarity     string `json:"rarity,omitempty"`
 }
 
+// LanguageOverride returns the only override SlabLedger sends: the language it
+// infers from the card text, or nil when it inferred none. Name, set, number
+// and year are PSA's own label data, which DH already has from the cert
+// lookup; echoing them back as overrides made DH reject certs whose catalog
+// card is labelled differently.
+func LanguageOverride(language string) *PSAImportOverrides {
+	if language == "" {
+		return nil
+	}
+	return &PSAImportOverrides{Language: language}
+}
+
 // PSAImportItem is a single cert to import via POST /enterprise/inventory/psa_import.
 type PSAImportItem struct {
 	CertNumber         string              `json:"cert_number"`

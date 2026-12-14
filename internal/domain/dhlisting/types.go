@@ -76,18 +76,13 @@ var DefaultListingChannels = []string{"ebay", "shopify"}
 // Duplicated from pricing.SourceDH to avoid cross-domain import.
 const SourceDH = "doubleholo"
 
-// DHPSAImportItem carries overrides sent with a psa_import call.
-// DH looks up the cert via PSA, then matches it against its catalog using
-// these overrides as hints (and falls back to creating a partner_submitted
-// card when the catalog has no match).
+// DHPSAImportItem is one cert for a psa_import call. DH looks the cert up on
+// PSA and matches it against its own catalog. Name, set, number and year are
+// not sent: they would only echo PSA's label back as overrides.
 type DHPSAImportItem struct {
 	CertNumber     string
 	CostBasisCents int
-	CardName       string
-	SetName        string
-	CardNumber     string
-	Year           string
-	Language       string // optional; inferred from set_name when empty
+	Language       string // optional override; empty lets DH use PSA's language
 }
 
 // DHPSAImportResult is the per-cert result from a psa_import call.

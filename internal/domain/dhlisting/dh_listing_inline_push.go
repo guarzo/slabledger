@@ -38,10 +38,6 @@ func (s *dhListingService) inlineMatchAndPush(ctx context.Context, p *inventory.
 	item := DHPSAImportItem{
 		CertNumber:     p.CertNumber,
 		CostBasisCents: p.BuyCostCents,
-		CardName:       p.CardName,
-		SetName:        p.SetName,
-		CardNumber:     p.CardNumber,
-		Year:           p.CardYear,
 		Language:       InferDHLanguage(p.SetName, p.CardName),
 	}
 

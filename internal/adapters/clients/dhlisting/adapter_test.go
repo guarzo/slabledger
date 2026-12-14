@@ -2,6 +2,7 @@ package dhlisting_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -186,6 +187,31 @@ func TestInventoryLookupAdapter_MissingCert(t *testing.T) {
 
 // --- PSAImporterAdapter.PSAImport ---
 
+// TestPSAImporterAdapter_PSAImport_RequestBody covers the request DH receives
+// from the inline (auto-list on receive) and one-click listing intake. Name,
+// set, number and year are PSA's label text and are never sent as overrides.
+func TestPSAImporterAdapter_PSAImport_RequestBody(t *testing.T) {
+	tests := []struct {
+		name     string
+		language string
+		wantBody string
+	}{
+		{name: "no inferred language sends no overrides", wantBody: `[{"cert_number":"181583132","cost_basis_cents":2500,"status":"in_stock"}]`},
+		{name: "inferred language is the only override", language: dh.PSAImportLanguageGerman, wantBody: `[{"cert_number":"181583132","cost_basis_cents":2500,"status":"in_stock","overrides":{"language":"german"}}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &stubPSAImportClient{resp: &dh.PSAImportResponse{Success: true, Results: []dh.PSAImportResult{{CertNumber: "181583132", Resolution: dhlisting.PSAImportStatusMatched}}}}
+			_, err := adapter.NewPSAImporterAdapter(client).PSAImport(context.Background(), []dhlisting.DHPSAImportItem{{CertNumber: "181583132", CostBasisCents: 25_00, Language: tt.language}})
+			require.NoError(t, err)
+			require.Len(t, client.calls, 1)
+			body, err := json.Marshal(client.calls[0])
+			require.NoError(t, err)
+			require.Equal(t, tt.wantBody, string(body))
+		})
+	}
+}
+
 func TestPSAImporterAdapter_PSAImport_TranslatesItemsAndResults(t *testing.T) {
 	client := &stubPSAImportClient{resp: &dh.PSAImportResponse{
 		Success: true,
@@ -209,28 +235,18 @@ func TestPSAImporterAdapter_PSAImport_TranslatesItemsAndResults(t *testing.T) {
 	results, err := adapter.NewPSAImporterAdapter(client).PSAImport(context.Background(), []dhlisting.DHPSAImportItem{{
 		CertNumber:     "12345678",
 		CostBasisCents: 25_00,
-		CardName:       "Charizard",
-		SetName:        "Base Set",
-		CardNumber:     "4",
-		Year:           "1999",
-		Language:       "en",
+		Language:       dh.PSAImportLanguageJapanese,
 	}})
 	require.NoError(t, err)
 
-	// Request translation: overrides carry the catalog hints, and every item is
+	// Request translation: language is the only override, and every item is
 	// forced to in_stock regardless of what the domain passed.
 	require.Len(t, client.calls, 1)
 	require.Equal(t, []dh.PSAImportItem{{
 		CertNumber:     "12345678",
 		CostBasisCents: 25_00,
 		Status:         dh.InventoryStatusInStock,
-		Overrides: &dh.PSAImportOverrides{
-			Name:       "Charizard",
-			SetName:    "Base Set",
-			CardNumber: "4",
-			Year:       "1999",
-			Language:   "en",
-		},
+		Overrides:      &dh.PSAImportOverrides{Language: dh.PSAImportLanguageJapanese},
 	}}, client.calls[0])
 
 	// Response translation, including the RateLimited flag the scheduler

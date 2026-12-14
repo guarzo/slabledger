@@ -45,15 +45,27 @@ func (s *dhListingService) freshListingPurchase(ctx context.Context, p *inventor
 
 // Capture actual immutable request inputs, not unrelated purchase timestamps
 // or analytics fields that background enrichment may update between scopes.
+// The intake keeps the card fields in its identity, and its JSON shape, so open
+// attempts prepared before psa_import stopped sending them still replay.
+type listingIntakeIdentity struct {
+	CertNumber     string
+	CostBasisCents int
+	CardName       string
+	SetName        string
+	CardNumber     string
+	Year           string
+	Language       string
+}
+
 func listingPayload(p *inventory.Purchase) string {
-	var intake *DHPSAImportItem
+	var intake *listingIntakeIdentity
 	if p.DHInventoryID == 0 && p.DHPushStatus == inventory.DHPushStatusPending {
-		intake = &DHPSAImportItem{CertNumber: p.CertNumber, CostBasisCents: p.BuyCostCents, CardName: p.CardName, SetName: p.SetName, CardNumber: p.CardNumber, Year: p.CardYear, Language: InferDHLanguage(p.SetName, p.CardName)}
+		intake = &listingIntakeIdentity{CertNumber: p.CertNumber, CostBasisCents: p.BuyCostCents, CardName: p.CardName, SetName: p.SetName, CardNumber: p.CardNumber, Year: p.CardYear, Language: InferDHLanguage(p.SetName, p.CardName)}
 	}
 	price := ResolveListingPriceCents(p)
 	b, _ := json.Marshal(struct {
 		InventoryID   int
-		Intake        *DHPSAImportItem
+		Intake        *listingIntakeIdentity
 		Patch         inventory.DHInventoryStatusUpdate
 		Channels      []string
 		AlreadyInSync bool

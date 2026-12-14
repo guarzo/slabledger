@@ -70,12 +70,7 @@ func (h *DHHandler) HandleRetryMatch(w http.ResponseWriter, r *http.Request) {
 		CertNumber:     purchase.CertNumber,
 		CostBasisCents: purchase.BuyCostCents,
 		Status:         "in_stock",
-		Overrides: &dh.PSAImportOverrides{
-			Name:       purchase.CardName,
-			SetName:    purchase.SetName,
-			CardNumber: purchase.CardNumber,
-			Language:   lang,
-		},
+		Overrides:      dh.LanguageOverride(lang),
 	}
 	if listingPrice > 0 {
 		item.ListingPriceCents = &listingPrice

@@ -336,3 +336,38 @@ func TestHandleRetryMatch(t *testing.T) {
 		})
 	}
 }
+
+// TestHandleRetryMatchPSAImportBody checks the request retry-match sends to DH:
+// the inferred language is the only override, never PSA's own label text.
+func TestHandleRetryMatchPSAImportBody(t *testing.T) {
+	tests := []struct {
+		name     string
+		setName  string
+		wantBody string
+	}{
+		{name: "english card sends no overrides", setName: "Pokemon Game", wantBody: `[{"cert_number":"66446804","cost_basis_cents":10000,"status":"in_stock"}]`},
+		{name: "inferred language is the only override", setName: "Pokemon Japanese Base", wantBody: `[{"cert_number":"66446804","cost_basis_cents":10000,"status":"in_stock","overrides":{"language":"japanese"}}]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &inventory.Purchase{ID: "p1", CertNumber: "66446804", CardName: "CHARIZARD-HOLO", SetName: tt.setName, CardNumber: "4", CardYear: "1999", BuyCostCents: 10000, DHPushStatus: inventory.DHPushStatusUnmatched}
+			repo := &mocks.PurchaseRepositoryMock{
+				GetPurchaseFn:                func(context.Context, string) (*inventory.Purchase, error) { return p, nil },
+				UpdatePurchaseDHPushStatusFn: func(context.Context, string, string) error { return nil },
+				UpdatePurchaseDHFieldsFn:     func(context.Context, string, inventory.DHFieldsUpdate) error { return nil },
+			}
+			var body string
+			importer := &mockDHPSAImporter{ImportFn: func(_ context.Context, items []dh.PSAImportItem) (*dh.PSAImportResponse, error) {
+				b, err := json.Marshal(items)
+				require.NoError(t, err)
+				body = string(b)
+				return &dh.PSAImportResponse{Results: []dh.PSAImportResult{{Resolution: dh.PSAImportStatusMatched, DHCardID: 555, DHInventoryID: 444}}}, nil
+			}}
+
+			rr := postRetryMatch(retryMatchHandler(repo, importer, &mockDHCertResolver{}), "p1")
+
+			require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+			require.Equal(t, tt.wantBody, body)
+		})
+	}
+}

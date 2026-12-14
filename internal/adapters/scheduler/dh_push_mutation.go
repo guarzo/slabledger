@@ -332,13 +332,17 @@ func (s *DHPushScheduler) pushPSACoordinated(ctx context.Context, id string, cfg
 		if e := s.statusUpdater.UpdatePurchaseDHPushStatus(c, id, "matched"); e != nil {
 			return nil, e
 		}
+		// A request captured before these overrides were dropped still carries
+		// the card key it was sent with.
+		o := item.Overrides
+		captured := o != nil && o.Name != "" && o.SetName != "" && o.CardNumber != ""
 		name, set, number := p.CardName, p.SetName, p.CardNumber
-		if item.Overrides != nil {
-			name, set, number = item.Overrides.Name, item.Overrides.SetName, item.Overrides.CardNumber
+		if captured {
+			name, set, number = o.Name, o.SetName, o.CardNumber
 		}
 		// A replay may predate enrichment. Never publish an incomplete captured
 		// key into the shared mapping cache or fill it from unverified new metadata.
-		if !a.Replaying || (item.Overrides != nil && name != "" && set != "" && number != "") {
+		if !a.Replaying || captured {
 			if e := s.cardIDSaver.SaveExternalID(c, name, set, number, pricing.SourceDH, fmt.Sprint(r.DHCardID)); e != nil {
 				return nil, e
 			}
