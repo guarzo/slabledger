@@ -294,23 +294,13 @@ func (s *DHPushScheduler) saveCardIDMapping(ctx context.Context, p inventory.Pur
 }
 
 // buildPSAImportItem assembles a PSA import item from existing purchase columns.
-// Overrides come from fields we already populate via PSA cert lookup and CL
-// metadata. Rarity is intentionally omitted because DH rejects unknown enum
-// values as partner_card_error; we let DH's PSA-derived rarity win.
+// DH matches on its own PSA lookup; the only override is the inferred language
+// (see dh.LanguageOverride).
 func buildPSAImportItem(p inventory.Purchase) dh.PSAImportItem {
-	overrides := &dh.PSAImportOverrides{
-		Name:       p.CardName,
-		SetName:    p.SetName,
-		CardNumber: p.CardNumber,
-		Year:       p.CardYear,
-	}
-	if lang := dhlisting.InferDHLanguage(p.SetName, p.CardName); lang != "" {
-		overrides.Language = lang
-	}
 	return dh.PSAImportItem{
 		CertNumber:     p.CertNumber,
 		CostBasisCents: p.BuyCostCents,
 		Status:         dh.InventoryStatusInStock,
-		Overrides:      overrides,
+		Overrides:      dh.LanguageOverride(dhlisting.InferDHLanguage(p.SetName, p.CardName)),
 	}
 }

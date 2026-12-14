@@ -44,18 +44,11 @@ func NewPSAImporterAdapter(client interface {
 func (a *PSAImporterAdapter) PSAImport(ctx context.Context, items []dhlisting.DHPSAImportItem) ([]dhlisting.DHPSAImportResult, error) {
 	dhItems := make([]dh.PSAImportItem, len(items))
 	for i, item := range items {
-		overrides := &dh.PSAImportOverrides{
-			Name:       item.CardName,
-			SetName:    item.SetName,
-			CardNumber: item.CardNumber,
-			Year:       item.Year,
-			Language:   item.Language,
-		}
 		dhItems[i] = dh.PSAImportItem{
 			CertNumber:     item.CertNumber,
 			CostBasisCents: item.CostBasisCents,
 			Status:         dh.InventoryStatusInStock,
-			Overrides:      overrides,
+			Overrides:      dh.LanguageOverride(item.Language),
 		}
 	}
 
