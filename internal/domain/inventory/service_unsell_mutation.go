@@ -93,7 +93,7 @@ func (s *service) deleteSaleCoordinated(ctx context.Context, id, expected string
 				if remoteErr != nil || !validateRecoveredSale(result, p.DHInventoryID) {
 					certain = false
 					if remoteErr != nil {
-						s.flagDHUnsellFailure(c, p, "recover dh sale handle", remoteErr)
+						s.flagDHUnsellFailure(c, p, "recover dh sale handle", "", remoteErr)
 					}
 				} else {
 					handle = result.DHSaleID
@@ -106,7 +106,7 @@ func (s *service) deleteSaleCoordinated(ctx context.Context, id, expected string
 				certain = false
 			} else if remoteErr := verified.VoidInventorySaleVerified(c, handle, p.DHInventoryID, "un-sell"); remoteErr != nil {
 				certain = false
-				s.flagDHUnsellFailure(c, p, "void on dh", remoteErr)
+				s.flagDHUnsellFailure(c, p, "void on dh", handle, remoteErr)
 			}
 		}
 		if handle != "" || (p.DHInventoryID != 0 && p.DHStatus == DHStatusSold) {
