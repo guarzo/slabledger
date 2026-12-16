@@ -419,22 +419,30 @@ func (s *DHSoldReconcilerScheduler) recoverDHSaleHandles(ctx context.Context) {
 		return
 	}
 
-	recovered, failed := 0, 0
+	recovered, flagged, failed := 0, 0, 0
 	for _, row := range rows {
 		sale := row.Sale
 		p := &inventory.Purchase{ID: sale.PurchaseID, DHInventoryID: row.DHInventoryID, PurchaseDate: row.PurchaseDate}
-		if err := s.recordSale(ctx, p, &sale); err != nil {
+		reason, err := s.recoverSale(ctx, p, &sale)
+		if err != nil {
 			failed++
 			s.logger.Warn(ctx, "dh sold reconciler: recovery pass failed to record sale",
 				observability.String("purchaseID", p.ID), observability.Err(err))
 			continue
 		}
+		if reason != "" {
+			flagged++
+			s.logger.Warn(ctx, "dh sold reconciler: DH will not record this sale, flagged and no longer retried",
+				observability.String("purchaseID", p.ID), observability.String("reason", reason))
+			continue
+		}
 		recovered++
 	}
 
-	if recovered > 0 || failed > 0 {
+	if recovered > 0 || flagged > 0 || failed > 0 {
 		s.logger.Info(ctx, "dh sold reconciler: handle recovery pass completed",
-			observability.Int("recovered", recovered), observability.Int("failed", failed))
+			observability.Int("recovered", recovered), observability.Int("flagged", flagged),
+			observability.Int("failed", failed))
 	}
 }
 
