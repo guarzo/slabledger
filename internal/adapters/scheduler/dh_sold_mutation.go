@@ -2,6 +2,9 @@ package scheduler
 
 import (
 	"context"
+
+	"github.com/google/uuid"
+
 	"github.com/guarzo/slabledger/internal/domain/inventory"
 )
 
@@ -14,6 +17,16 @@ func WithDHSoldMutationCoordinator(c *inventory.DHMutationCoordinator, g invento
 		s.saleStore = sa
 	}
 }
+
+// recoverSale records one recovery-pass sale. A non-empty reason means DH
+// refused it for good and the purchase now carries that reason as its conflict.
+func (s *DHSoldReconcilerScheduler) recoverSale(ctx context.Context, p *inventory.Purchase, sale *inventory.Sale) (string, error) {
+	if !s.mutationRequired {
+		return "", s.recordSale(ctx, p, sale) // flags permanent errors itself
+	}
+	return inventory.RecoverCoordinatedDHSale(ctx, s.coordinator, s.purchaseReader, s.saleStore, s.recorder, s.conflictSetter, p.ID, sale.ID, uuid.NewString)
+}
+
 func (s *DHSoldReconcilerScheduler) updateCurrentSold(ctx context.Context, id string) error {
 	if !s.mutationRequired {
 		return s.updater.UpdatePurchaseDHStatus(ctx, id, "sold")

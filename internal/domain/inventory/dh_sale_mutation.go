@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -14,6 +15,12 @@ type DHSaleMutationStore interface {
 	GetSaleByPurchaseID(context.Context, string) (*Sale, error)
 	SetSaleIdempotencyKeyIfAbsent(context.Context, string, string) (string, error)
 	SetSaleDHSaleID(context.Context, string, string, time.Time) error
+}
+
+// DHSaleConflictFlagger is the one purchase write the recovery pass needs to
+// take a sale DH will never accept out of ListSalesNeedingDHRecord.
+type DHSaleConflictFlagger interface {
+	SetDHSaleConflict(ctx context.Context, purchaseID, reason string) error
 }
 
 var errNoDHSaleDispatch = errors.New("no off-platform DH sale dispatch required")
@@ -29,10 +36,59 @@ func salePayload(id string, r DHSaleRequest) string {
 	return string(b)
 }
 
-// RecordCoordinatedDHSale is shared by inline recording and both reconciler
-// passes. Discovery snapshots only supply IDs. Mint+marker commit independently
+// RecordCoordinatedDHSale is shared by inline recording, un-sell and the DH sweep.
+// Discovery snapshots only supply IDs. Mint+marker commit independently
 // of remote execution/handle persistence, so same-key recovery survives rollback.
 func RecordCoordinatedDHSale(ctx context.Context, c *DHMutationCoordinator, purchases DHSalePurchaseReader, sales DHSaleMutationStore, remote DHSaleRecorder, purchaseID, saleID string, idGen func() string) error {
+	return recordCoordinatedDHSale(ctx, c, purchases, sales, remote, purchaseID, saleID, idGen, nil)
+}
+
+// RecoverCoordinatedDHSale is RecordCoordinatedDHSale for the recovery pass,
+// which would otherwise resend a permanently refused sale every cycle. When DH
+// answers that the item is already sold or no longer exists, it flags the
+// purchase with that reason and settles the attempt as rejected in one
+// transaction; the flag cannot be written afterwards, because the open attempt
+// fences it. A non-empty reason means the row was flagged this way. Inline and
+// un-sell callers keep the attempt open, which un-sell recovery relies on.
+func RecoverCoordinatedDHSale(ctx context.Context, c *DHMutationCoordinator, purchases DHSalePurchaseReader, sales DHSaleMutationStore, remote DHSaleRecorder, conflicts DHSaleConflictFlagger, purchaseID, saleID string, idGen func() string) (string, error) {
+	if !DHDependenciesPresent(conflicts) {
+		return "", NewReturnConflict("coordination_unavailable", "sale conflict flagging required")
+	}
+	flagged := ""
+	err := recordCoordinatedDHSale(ctx, c, purchases, sales, remote, purchaseID, saleID, idGen, func(ctx context.Context, p *Purchase, saleErr error) (*DHMutationSettlement, error) {
+		reason, receipt := terminalDHSaleAnswer(p, saleErr)
+		if reason == "" {
+			return nil, saleErr
+		}
+		if e := conflicts.SetDHSaleConflict(ctx, p.ID, reason); e != nil {
+			return nil, errors.Join(saleErr, fmt.Errorf("flag dh sale conflict: %w", e))
+		}
+		flagged = reason
+		return &DHMutationSettlement{Outcome: "rejected", Receipt: receipt}, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return flagged, nil
+}
+
+// terminalDHSaleAnswer recognizes the two answers that say DH will never record
+// this sale. A sale DH had accepted under the same key would replay instead.
+// DH gives no sale id or price with either, so neither completes the handle.
+func terminalDHSaleAnswer(p *Purchase, err error) (reason, receipt string) {
+	switch {
+	case errors.Is(err, ErrDHItemSoldOnChannel):
+		return "DH already has a sale: " + err.Error(), "sale-record:item_sold_on_channel"
+	case errors.Is(err, ErrDHSaleNotFound):
+		return fmt.Sprintf("DH inventory item %d no longer exists", p.DHInventoryID), "sale-record:item_not_found"
+	default:
+		return "", ""
+	}
+}
+
+type dhSaleRefusal func(context.Context, *Purchase, error) (*DHMutationSettlement, error)
+
+func recordCoordinatedDHSale(ctx context.Context, c *DHMutationCoordinator, purchases DHSalePurchaseReader, sales DHSaleMutationStore, remote DHSaleRecorder, purchaseID, saleID string, idGen func() string, refused dhSaleRefusal) error {
 	if !DHDependenciesPresent(c, purchases, sales, remote, idGen) {
 		return NewReturnConflict("coordination_unavailable", "sale mutation dependencies required")
 	}
@@ -78,6 +134,9 @@ func RecordCoordinatedDHSale(ctx context.Context, c *DHMutationCoordinator, purc
 		}
 		result, e := remote.RecordInventorySale(ctx, req)
 		if e != nil {
+			if refused != nil {
+				return refused(ctx, p, e)
+			}
 			return nil, e
 		}
 		if result == nil || result.DHSaleID == "" || !result.Delisted || (result.Replayed && (result.SoldInventoryID == nil || *result.SoldInventoryID != p.DHInventoryID)) || (result.SoldInventoryID != nil && *result.SoldInventoryID != p.DHInventoryID) {
