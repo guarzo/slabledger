@@ -3,6 +3,7 @@ package inventory_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/guarzo/slabledger/internal/domain/inventory"
@@ -266,6 +267,52 @@ func TestDeleteSaleByPurchaseID_DHFailureDoesNotBlockLocalUnsell(t *testing.T) {
 	}
 	if got.DHSaleConflict == "" {
 		t.Fatal("purchase should be flagged with a dh sale conflict after the dh failure")
+	}
+}
+
+// The sale row is deleted even when the void fails, so the conflict reason and
+// the log are the only places left to find the DH sale that still needs voiding.
+func TestDeleteSaleByPurchaseID_VoidFailureKeepsDHSaleID(t *testing.T) {
+	repo := mocks.NewInMemoryCampaignStore()
+	recorder := &mocks.DHSaleRecorderMock{
+		VoidInventorySaleFn: func(context.Context, string, string) error {
+			return errors.New("dh unreachable")
+		},
+	}
+	logger := mocks.NewCapturingLogger()
+	svc := inventory.NewService(repo, repo, repo, repo, repo, repo, repo,
+		withTestIDGen(), inventory.WithDHSaleRecorder(recorder), inventory.WithLogger(logger))
+	ctx := context.Background()
+
+	_, p := seedSaleFixture(t, svc, repo)
+	if err := repo.CreateSale(ctx, &inventory.Sale{
+		ID: "s1", PurchaseID: p.ID, SalePriceCents: 5000, SaleDate: "2026-07-01",
+		DHSaleID: "dh-sale-77",
+	}); err != nil {
+		t.Fatalf("seed sale: %v", err)
+	}
+
+	if err := svc.DeleteSaleByPurchaseID(ctx, p.ID); err != nil {
+		t.Fatalf("DeleteSaleByPurchaseID must succeed locally despite the void failure: %v", err)
+	}
+	if _, err := repo.GetSaleByPurchaseID(ctx, p.ID); !errors.Is(err, inventory.ErrSaleNotFound) {
+		t.Fatal("sale row should be gone after un-sell")
+	}
+	got, err := repo.GetPurchase(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("reload purchase: %v", err)
+	}
+	if !strings.Contains(got.DHSaleConflict, "dh-sale-77") {
+		t.Errorf("conflict reason = %q, want it to name dh-sale-77", got.DHSaleConflict)
+	}
+	logged := false
+	for _, e := range logger.Entries() {
+		if id, ok := e.FindField("dhSaleID"); ok && e.Level == "warn" && id == "dh-sale-77" {
+			logged = true
+		}
+	}
+	if !logged {
+		t.Errorf("no warning carries dhSaleID dh-sale-77: %+v", logger.Entries())
 	}
 }
 

@@ -55,7 +55,7 @@ func (s *service) DeleteSaleByPurchaseID(ctx context.Context, purchaseID string)
 	if sale.DHSaleID != "" || sale.DHIdempotencyKey != "" {
 		dhSaleID, err = s.ensureDHSaleHandle(ctx, sale, p)
 		if err != nil {
-			s.flagDHUnsellFailure(ctx, p, "recover dh sale handle", err)
+			s.flagDHUnsellFailure(ctx, p, "recover dh sale handle", "", err)
 			dhSaleID = ""
 		}
 	}
@@ -63,7 +63,7 @@ func (s *service) DeleteSaleByPurchaseID(ctx context.Context, purchaseID string)
 	switch {
 	case dhSaleID != "":
 		if err := s.voidDHSale(ctx, purchaseID, dhSaleID); err != nil {
-			s.flagDHUnsellFailure(ctx, p, "void on dh", err)
+			s.flagDHUnsellFailure(ctx, p, "void on dh", dhSaleID, err)
 		}
 		if err := s.purchases.ResetDHFieldsForRelistAfterVoid(ctx, purchaseID); err != nil {
 			// The sale row is still here (we delete last), so dh_sale_id
@@ -92,16 +92,24 @@ func (s *service) DeleteSaleByPurchaseID(ctx context.Context, purchaseID string)
 // un-sell and, unless the purchase already carries a conflict flag, raises
 // one for human review. Never returns an error: the caller falls through to
 // the local reset+delete regardless (design I2).
-func (s *service) flagDHUnsellFailure(ctx context.Context, p *Purchase, step string, err error) {
+//
+// dhSaleID is the DH sale left unvoided, or "" when it is unknown. The caller
+// deletes the sale row next, so the log and the flag have to carry the id.
+func (s *service) flagDHUnsellFailure(ctx context.Context, p *Purchase, step, dhSaleID string, err error) {
 	if s.logger != nil {
 		s.logger.Warn(ctx, "un-sell: "+step+" failed, continuing with local reset",
 			observability.String("purchaseID", p.ID),
+			observability.String("dhSaleID", dhSaleID),
 			observability.Err(err))
 	}
 	if p.DHSaleConflict != "" {
 		return
 	}
-	s.flagDHSaleConflict(ctx, "un-sell", p.ID, "un-sell "+step+" failed: "+err.Error())
+	reason := "un-sell " + step
+	if dhSaleID != "" {
+		reason += " (dh sale " + dhSaleID + ")"
+	}
+	s.flagDHSaleConflict(ctx, "un-sell", p.ID, reason+" failed: "+err.Error())
 }
 
 // ensureDHSaleHandle returns the dh_sale_id needed to void, replaying the

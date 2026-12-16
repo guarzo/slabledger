@@ -30,6 +30,7 @@ func TestCoordinatedGenericUnsellRetainsUncertainty(t *testing.T) {
 			require.Nil(t, state.Sale)
 			if failed {
 				require.NotNil(t, state.PrecedingAttempt)
+				require.Contains(t, state.Purchase.DHSaleConflict, "(dh sale handle)")
 				require.ErrorIs(t, store.WithPurchaseMutation(ctx, id, func(c context.Context) error { return store.AssertMutationAllowed(c, id) }), inventory.ErrReturnConflict)
 			} else {
 				require.Nil(t, state.PrecedingAttempt)
