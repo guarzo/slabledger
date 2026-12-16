@@ -1,6 +1,8 @@
 name: Dependabot Playwright sync
+# GitHub blocks pull_request_target in public repositories by default. Dependabot-triggered
+# pull_request runs still receive Dependabot secrets, which is where the sync token lives.
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, reopened, synchronize]
 permissions:
