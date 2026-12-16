@@ -4,13 +4,13 @@ name: Dependabot auto-merge
 # anything directly — it only arms auto-merge, and branch protection still holds the
 # PR until every required check passes. A red build leaves the PR open for a human.
 #
-# `pull_request_target` is required: Dependabot PRs run with a read-only GITHUB_TOKEN
-# under `pull_request`, which cannot enable auto-merge. The usual pull_request_target
-# hazard is running untrusted PR code with write scope — this job never checks out the
-# PR, so there is nothing to exploit.
+# Runs on `pull_request` because GitHub blocks `pull_request_target` in public
+# repositories by default. Dependabot's GITHUB_TOKEN is read-only under `pull_request`
+# unless the `permissions` block below raises it. That gives this job write scope, so
+# it must never check out or run the PR's code.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
 
 permissions:
