@@ -415,7 +415,10 @@ is deliberately non-fatal to the sale, so something has to catch the misses. Bey
 local column repair it runs two DH-side passes: a sweep that records a real sale via the
 DH sale endpoint for anything DH still lists that we have already sold, and a
 handle-recovery pass that finds sales DH already accepted whose `dh_sale_id` we failed
-to persist. See `docs/specs/2026-08-20-dh-record-sale-design.md`.
+to persist. When DH answers the recovery pass that the item is already sold or no longer
+exists, the pass writes that reason to the purchase's `dh_sale_conflict` and stops
+retrying it; clearing the column re-enrolls the sale. See
+`docs/specs/2026-08-20-dh-record-sale-design.md`.
 
 | Config | Env Var | Default | Description |
 |--------|---------|---------|-------------|
