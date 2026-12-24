@@ -407,7 +407,7 @@ curl -s -A "slabledger/1.0" -H "Authorization: Bearer $KEY" "$BASE/api/v1/enterp
 
 Stage internal campaign config to the PSA Buyer Campaign Manager portal through a human-approval queue. Every propose→publish is a **mutation** (ledger R-030): `psa-publish` requires explicit in-turn operator approval, exactly like a `PUT /api/campaigns/{id}`. Routes: `routes.go:123-127`. Auth: the Step 0b `LOCAL_API_TOKEN` bearer.
 
-**Wire facts.** Portal money is whole USD, rounded (`(cents+50)/100`). Grades are strings (`"10"`). A created campaign is ALWAYS born paused (`isActive:false`) with empty subject/publisher lists. **Staging translates scalar/range config only** — `bidPercentage` (terms), `dailyBudget` (cap), grade/year/price min-max, `cardLadderConfidenceMinimum`. Subject/inclusion lists are NOT translated (v1); the operator adds characters and activates in the portal. `psa-publish` does NOT write to psacard.com — it flips the queue row to `approved`; a harvester drains approved rows out-of-band, creates/updates the portal campaign, and links the returned id back. This full chain (propose → publish → harvester creates + links) is **verified working on prod** (2026-07-16), not just the API front half — present staging as a functional delivery path. Link-back can still fail (`409 "already created … link it manually"` → use `psa-link`), so confirm the link landed after a create.
+**Wire facts.** Portal money is whole USD, rounded (`(cents+50)/100`). Grades are strings (`"10"`). A created campaign is ALWAYS born paused (`isActive:false`), and `TranslateToCreate` carries the internal campaign's resolved `subjects`, `deniedSpecs`, and curated language/spec lists. The publisher list is empty. Updates can stage those same targeting fields as `selectedSubjects`, `deniedSpecs`, and `prepackagedSpecListIds`, alongside scalar/range fields (`bidPercentage`, `dailyBudget`, grade/year/price min-max, `cardLadderConfidenceMinimum`). `psa-publish` does NOT write to psacard.com — it flips the queue row to `approved`; a harvester drains approved rows out-of-band, creates/updates the portal campaign, and links the returned id back. This full chain (propose → publish → harvester creates + links) is **verified working on prod** (2026-07-16), not just the API front half — present staging as a functional delivery path. Link-back can still fail (`409 "already created … link it manually"` → use `psa-link`), so confirm the link landed after a create. Turning the portal campaign on or off remains manual in the portal.
 
 **Link status** lives on the internal campaign: `psaCampaignRequestId` (from `GET /api/campaigns`). Empty = unlinked (use propose-create); set = linked (use propose). `503 "PSA campaign sync not enabled"` = feature not wired; fall back to the manual PUT path.
 
@@ -423,8 +423,22 @@ curl -s -X POST -H "Authorization: Bearer $LOCAL_API_TOKEN" \
   -d '{"psaCampaignRequestId":"<portal request id>"}' \
   "$BASE/api/campaigns/$ID/psa-link"
 
+# Add a character to a linked campaign first by full-record PUT:
+# 1. GET the complete internal campaign.
+curl -s -H "Authorization: Bearer $LOCAL_API_TOKEN" "$BASE/api/campaigns/$ID"
+# 2. Resolve the character's portal id and name from GET /api/psa/subjects.
+curl -s -H "Authorization: Bearer $LOCAL_API_TOKEN" "$BASE/api/psa/subjects"
+# 3. Add {"id":<portal id>,"name":"<name>"} to the full record's subjects array.
+#    Do not edit inclusionList: it is a derived legacy mirror and is read by nothing.
+# 4. PUT that complete record (optionally include ?ifUnmodifiedSince=<updatedAt>).
+curl -s -X PUT -H "Authorization: Bearer $LOCAL_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '<complete campaign JSON with updated subjects>' \
+  "$BASE/api/campaigns/$ID"
+
 # Propose an UPDATE (linked campaign) → {pushId?, diff}
-#   200 + pushId + diff.changes = staged; 200 + no pushId + empty changes = already in sync
+#   200 + pushId + diff.changes = staged; inspect targeting fields in the diff
+#   200 + no pushId + empty changes = already in sync
 #   400 "not linked" if the campaign has no psaCampaignRequestId
 curl -s -X POST -H "Authorization: Bearer $LOCAL_API_TOKEN" \
   "$BASE/api/campaigns/$ID/psa-propose"
