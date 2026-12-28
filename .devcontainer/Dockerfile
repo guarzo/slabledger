@@ -1,7 +1,7 @@
 # Development container for SlabLedger
 # Based on official Go image with development tools
 
-FROM golang:1.26
+FROM golang:1.27
 
 # Avoid warnings by switching to noninteractive
 ENV DEBIAN_FRONTEND=noninteractive
@@ -86,7 +86,7 @@ RUN set -eu; \
     }; \
     retry go install golang.org/x/tools/gopls@latest && \
     retry go install github.com/go-delve/delve/cmd/dlv@latest && \
-    retry sh -c "curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b /usr/local/bin v2.11.3" && \
+    retry sh -c "curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b /usr/local/bin v2.16.0" && \
     retry go install honnef.co/go/tools/cmd/staticcheck@latest && \
     retry go install github.com/google/addlicense@latest && \
     retry go install mvdan.cc/gofumpt@latest && \

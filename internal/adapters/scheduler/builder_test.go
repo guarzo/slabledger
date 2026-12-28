@@ -128,7 +128,7 @@ func TestBuildGroup_NoNilEntries(t *testing.T) {
 					t.Errorf("scheduler[%d] is a nil interface", i)
 					continue
 				}
-				if v := reflect.ValueOf(s); v.Kind() == reflect.Ptr && v.IsNil() {
+				if v := reflect.ValueOf(s); v.Kind() == reflect.Pointer && v.IsNil() {
 					t.Errorf("scheduler[%d] (%T) is a typed-nil pointer", i, s)
 				}
 			}
