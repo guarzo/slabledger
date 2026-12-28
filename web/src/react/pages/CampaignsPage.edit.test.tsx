@@ -150,7 +150,7 @@ it('aborts the save when the pre-flight read fails', async () => {
 
   await waitFor(() => expect(api.getCampaign).toHaveBeenCalled());
   expect(updateMutateAsync).not.toHaveBeenCalled();
-  expect(await screen.findByText(/could not confirm/i)).toBeInTheDocument();
+  expect(await screen.findByRole('listitem')).toHaveTextContent(/could not confirm/i);
 });
 
 it('reports a 409 as a conflict rather than a generic failure', async () => {
