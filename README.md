@@ -66,7 +66,7 @@ Go backend with Postgres, React + Radix UI + TanStack Query + Vite + Tailwind fr
 
 ## Requirements
 
-- Go 1.26+
+- Go 1.27+
 - DH Enterprise API key (optional — enables pricing)
 - Node.js 18+ (for frontend development)
 

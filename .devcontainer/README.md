@@ -131,7 +131,7 @@ ENCRYPTION_KEY=$(openssl rand -hex 32)
 ┌─────────────────────────────────────────┐
 │   Dev Container (Docker)                │
 │   ┌─────────────────────────────────┐   │
-│   │  Go 1.26 + Development Tools    │   │
+│   │  Go 1.27 + Development Tools    │   │
 │   └─────────────────────────────────┘   │
 │   ┌─────────────────────────────────┐   │
 │   │  Your Code (mounted)            │   │

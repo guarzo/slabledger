@@ -23,7 +23,7 @@ RUN npm run build
 # ==============================================================================
 # Go Build Stage
 # ==============================================================================
-FROM golang:1.26-alpine3.23 AS builder
+FROM golang:1.27-alpine3.23 AS builder
 
 # Install build dependencies
 RUN apk add --no-cache \

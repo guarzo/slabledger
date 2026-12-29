@@ -1,6 +1,6 @@
 # SlabLedger
 
-Project instructions for Pi and other coding agents. Go 1.26 / React 19 graded-card
+Project instructions for Pi and other coding agents. Go 1.27 / React 19 graded-card
 resale ledger. Hexagonal (Clean) Architecture with PostgreSQL.
 
 ## Critical Rules

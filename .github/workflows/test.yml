@@ -42,7 +42,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v7
       with:
-        go-version: '1.26'
+        go-version: '1.27'
         cache: true
 
     - name: Download dependencies
@@ -72,7 +72,7 @@ jobs:
     - name: Run linter
       uses: golangci/golangci-lint-action@v9
       with:
-        version: v2.11.4
+        version: v2.16.0
         args: --timeout=3m
 
     # Integration tests only run on the weekly schedule, so tagged code is never
@@ -114,7 +114,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v7
       with:
-        go-version: '1.26'
+        go-version: '1.27'
         cache: true
 
     - name: Download dependencies

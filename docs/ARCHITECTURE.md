@@ -4,7 +4,7 @@
 
 slabledger is a graded card portfolio tracker and pricing tool using Hexagonal Architecture. The system manages PSA grading campaigns, tracks multi-channel sales (eBay, TCGPlayer, local), computes P&L analytics, and provides market direction signals via DH (DoubleHolo) pricing.
 
-**Stack**: Go 1.26 | Postgres (pgx) | stdlib net/http mux | slog logging | React + TypeScript + Vite + Tailwind
+**Stack**: Go 1.27 | Postgres (pgx) | stdlib net/http mux | slog logging | React + TypeScript + Vite + Tailwind
 
 ## Hexagonal Architecture
 

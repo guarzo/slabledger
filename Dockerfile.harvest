@@ -13,7 +13,7 @@
 # NOTE: keep the Playwright base tag in sync with web/package.json @playwright/test.
 
 # 1) Build the Go harvest entrypoint.
-FROM golang:1.26-alpine3.23 AS gobuild
+FROM golang:1.27-alpine3.23 AS gobuild
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
