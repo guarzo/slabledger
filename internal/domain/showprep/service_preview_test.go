@@ -18,23 +18,23 @@ func previewReadOnlyStore(t *testing.T) (*mocks.ShowPrepStoreMock, *mocks.ShowPr
 	t.Helper()
 	forbidden := func() { t.Helper(); t.Fatal("preview attempted acquisition, hold observation, or a list write") }
 	return &mocks.ShowPrepStoreMock{
-			ObservePriceAssociationsFn: func(context.Context, []string) (map[string]bool, error) { forbidden(); return nil, nil },
-			BeginAttemptFn:             func(context.Context, sp.Identity, time.Time) (int64, error) { forbidden(); return 0, nil },
-			FinishAttemptFn:            func(context.Context, sp.Identity, int64, sp.Snapshot) error { forbidden(); return nil },
-			WithinFn:                   func(context.Context, func(sp.Session) error) error { forbidden(); return nil },
-			ListsFn:                    func(context.Context) ([]sp.List, error) { forbidden(); return nil, nil },
-			CreateListFn:               func(context.Context, string, string) (sp.List, error) { forbidden(); return sp.List{}, nil },
-			RenameListFn:               func(context.Context, string, string) (sp.List, error) { forbidden(); return sp.List{}, nil },
-			GetListFn:                  func(context.Context, string) (sp.List, error) { forbidden(); return sp.List{}, nil },
-			GetItemsFn:                 func(context.Context, string) ([]sp.Item, error) { forbidden(); return nil, nil },
-			RemoveItemFn:               func(context.Context, string, string) error { forbidden(); return nil },
-			LockPurchasesFn:            func(context.Context, []string) error { forbidden(); return nil },
-			InsertItemFn:               func(context.Context, string, sp.Item) error { forbidden(); return nil },
-			SaveItemFn:                 func(context.Context, string, sp.Item) error { forbidden(); return nil },
-		}, &mocks.ShowPrepSourceMock{FetchFn: func(context.Context, sp.Identity, time.Time) (sp.Snapshot, error) {
-			forbidden()
-			return sp.Snapshot{}, nil
-		}}
+		ObservePriceAssociationsFn: func(context.Context, []string) (map[string]bool, error) { forbidden(); return nil, nil },
+		BeginAttemptFn:             func(context.Context, sp.Identity, time.Time) (int64, error) { forbidden(); return 0, nil },
+		FinishAttemptFn:            func(context.Context, sp.Identity, int64, sp.Snapshot) error { forbidden(); return nil },
+		WithinFn:                   func(context.Context, func(sp.Session) error) error { forbidden(); return nil },
+		ListsFn:                    func(context.Context) ([]sp.List, error) { forbidden(); return nil, nil },
+		CreateListFn:               func(context.Context, string, string) (sp.List, error) { forbidden(); return sp.List{}, nil },
+		RenameListFn:               func(context.Context, string, string) (sp.List, error) { forbidden(); return sp.List{}, nil },
+		GetListFn:                  func(context.Context, string) (sp.List, error) { forbidden(); return sp.List{}, nil },
+		GetItemsFn:                 func(context.Context, string) ([]sp.Item, error) { forbidden(); return nil, nil },
+		RemoveItemFn:               func(context.Context, string, string) error { forbidden(); return nil },
+		LockPurchasesFn:            func(context.Context, []string) error { forbidden(); return nil },
+		InsertItemFn:               func(context.Context, string, sp.Item) error { forbidden(); return nil },
+		SaveItemFn:                 func(context.Context, string, sp.Item) error { forbidden(); return nil },
+	}, &mocks.ShowPrepSourceMock{FetchFn: func(context.Context, sp.Identity, time.Time) (sp.Snapshot, error) {
+		forbidden()
+		return sp.Snapshot{}, nil
+	}}
 }
 
 func TestPreviewUsesOneCachedReadAndNeverMutates(t *testing.T) {

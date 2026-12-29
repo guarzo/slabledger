@@ -414,12 +414,12 @@ func TestHandleCertLookup(t *testing.T) {
 			certNumber: "12345678",
 			lookupFn: func(_ context.Context, cert string) (*inventory.CertInfo, *inventory.MarketSnapshot, error) {
 				return &inventory.CertInfo{
-						CertNumber: cert,
-						CardName:   "Charizard",
-						Grade:      10,
-					}, &inventory.MarketSnapshot{
-						LastSoldCents: 50000,
-					}, nil
+					CertNumber: cert,
+					CardName:   "Charizard",
+					Grade:      10,
+				}, &inventory.MarketSnapshot{
+					LastSoldCents: 50000,
+				}, nil
 			},
 			expectedStatus: http.StatusOK,
 			checkBody: func(t *testing.T, rec *httptest.ResponseRecorder) {
