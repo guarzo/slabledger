@@ -2,9 +2,21 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ShowEvidenceDisclosure, { EvidenceDetails, ShowSupport, ShowEvidenceButton } from './ShowEvidence';
+import { safeSourceURL } from './showPrepLabels';
 import { evaluation, purchaseId } from './fixtures.test-support';
 
 afterEach(() => vi.unstubAllGlobals());
+it.each([
+  ['https://www.ebay.com/itm/123', 'https://www.ebay.com/itm/123?nordt=true&orig_cvip=true'],
+  ['http://ebay.com/itm/456?keep=one#details', 'http://ebay.com/itm/456?keep=one&nordt=true&orig_cvip=true#details'],
+  ['https://www.ebay.com/itm/789?keep=one&nordt=false&nordt=false&orig_cvip=false#details', 'https://www.ebay.com/itm/789?keep=one&nordt=true&orig_cvip=true#details'],
+  ['https://example.com/sale?keep=one#details', 'https://example.com/sale?keep=one#details'],
+  ['https://www.ebay.com.example/itm/123?keep=one', 'https://www.ebay.com.example/itm/123?keep=one'],
+  ['https://www.ebay.com/str/shop?keep=one', 'https://www.ebay.com/str/shop?keep=one'],
+  ['javascript:alert(1)', undefined],
+])('prepares a safe source link without changing unrelated URLs: %s', (value, expected) => {
+  expect(safeSourceURL(value)).toBe(expected);
+});
 it('includes visible support, cert and expanded relationship in the compact button name', () => {
   render(<ShowEvidenceButton purchaseId={purchaseId} certNumber="12345678" evaluation={evaluation()} expanded={false} onClick={() => {}} />);
   const button = screen.getByRole('button', { name: /Supported.*12345678|12345678.*Supported/ });

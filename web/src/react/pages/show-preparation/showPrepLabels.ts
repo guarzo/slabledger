@@ -43,6 +43,12 @@ export function showTime(time: string): string {
 export function safeSourceURL(value: string): string | undefined {
   try {
     const url = new URL(value);
-    return ['https:', 'http:'].includes(url.protocol) ? url.href : undefined;
+    if (!['https:', 'http:'].includes(url.protocol)) return undefined;
+    if (['ebay.com', 'www.ebay.com'].includes(url.hostname) && url.pathname.startsWith('/itm/')) {
+      // Keep ended eBay items on the sold listing instead of a similar-item redirect.
+      url.searchParams.set('nordt', 'true');
+      url.searchParams.set('orig_cvip', 'true');
+    }
+    return url.href;
   } catch { return undefined; }
 }
